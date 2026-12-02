@@ -58,9 +58,10 @@ const when = (ms: number) =>
  * A capture warning, with the way out when the call’s audio is missing. `micOnly` is set while
  * these notes record the microphone alone, because a later warning can replace the one that says so.
  */
-function Warning({ text, live, micOnly }: { text: string; live: boolean; micOnly: boolean }) {
+export function Warning({ text, live, micOnly }: { text: string; live: boolean; micOnly: boolean }) {
   const pane = warningPane(text);
-  const advice = systemAudioAdvice(useSystemAudioAccess(), micOnly || pane === "screen", live);
+  const access = useSystemAudioAccess(`${live} ${micOnly}`);
+  const advice = systemAudioAdvice(access, micOnly || pane === "screen", live);
   return (
     <InlineNotice tone="warning" title="Heads up">
       <p>{text}</p>

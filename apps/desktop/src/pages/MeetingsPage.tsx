@@ -281,7 +281,7 @@ function StartCard({ view, onStarted }: { view: MeetingView | undefined; onStart
   const native = isNativeDesktop();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const access = useSystemAudioAccess();
+  const access = useSystemAudioAccess(live ? `${live.key} ${live.micOnly}` : "");
   if (live)
     return (
       <section className="start-card" aria-label="Notes in progress">

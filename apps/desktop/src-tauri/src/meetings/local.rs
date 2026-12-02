@@ -429,7 +429,11 @@ pub fn run(app: &AppHandle, state: &Meetings, plan: &Plan) -> Result<()> {
         p.phase = "processing".into();
         p.duration_ms = ms;
         if let Some(reason) = stopped_for {
-            p.error = Some(reason.into());
+            // An earlier warning, such as losing the call's audio, stays in front of why notes ended.
+            p.error = Some(match p.error.take() {
+                Some(earlier) => format!("{earlier} {reason}"),
+                None => reason.into(),
+            });
         }
         Ok(())
     });

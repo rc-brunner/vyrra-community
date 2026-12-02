@@ -85,15 +85,16 @@ export function warningPane(text: string): PrivacyPane | null {
   return null;
 }
 /**
- * Whether macOS lets Vyrra record the Mac’s audio. "restart" means macOS reports access but this
- * copy has been without it since it opened, and a running app gets the access when it is reopened.
+ * Whether macOS lets Vyrra record the Mac’s audio. "not_granted" also covers a capture macOS
+ * refused while reporting access. "restart" means macOS reports access but this copy has been
+ * without it since it opened, and a running app gets the access when it is reopened.
  */
 export type AudioAccess = "unsupported" | "not_granted" | "restart" | "granted";
 export const systemAudioAccess = (): Promise<AudioAccess> =>
   isNativeDesktop() ? invoke<AudioAccess>("meeting_audio_access") : Promise.resolve("unsupported");
 /**
  * What a note says about system audio. `about` is whether the note is missing the call’s audio.
- * The repair clears Vyrra’s entry in System Settings, so it is offered only while macOS reports no
+ * The repair clears Vyrra’s entry in System Settings, so it is offered only while Vyrra has no
  * access. A finished note is told the problem is gone. A running one can’t pick the audio up.
  */
 export function systemAudioAdvice(access: AudioAccess | null, about: boolean, live: boolean) {
@@ -104,9 +105,10 @@ export function systemAudioAdvice(access: AudioAccess | null, about: boolean, li
 }
 /**
  * macOS’s answer about system audio, or null until it has given one. Checked again whenever the
- * window comes back to the front, which is when the user returns from System Settings.
+ * window comes back to the front, which is when the user returns from System Settings, and
+ * whenever `after` changes, because a capture that starts or is refused changes the answer.
  */
-export function useSystemAudioAccess() {
+export function useSystemAudioAccess(after: string) {
   const [access, setAccess] = useState<AudioAccess | null>(null);
   useEffect(() => {
     let mounted = true;
@@ -122,7 +124,7 @@ export function useSystemAudioAccess() {
       mounted = false;
       window.removeEventListener("focus", check);
     };
-  }, []);
+  }, [after]);
   return access;
 }
 export const meetingAction = (key: string, action: "stop" | "delete" | "refresh") =>
