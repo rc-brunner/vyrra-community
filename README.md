@@ -8,10 +8,10 @@ Vyrra is a free, local-first voice keyboard for iPhone and Android and a desktop
 | --- | --- |
 | iPhone | [App Store](https://apps.apple.com/app/id6793320385) |
 | Android 12 and later | [Signed APK preview](https://github.com/rc-brunner/vyrra-community/releases/download/android-v0.1.0-alpha01/Vyrra-Android.apk) |
-| Apple silicon Mac, macOS 13 and later | [Notarized desktop preview](https://github.com/rc-brunner/vyrra-community/releases/download/macos-v0.1.0/Vyrra-macOS-Apple-Silicon.zip) |
+| Apple silicon Mac, macOS 13 and later | [Notarized desktop 0.2.0 preview](https://github.com/rc-brunner/vyrra-community/releases/download/macos-v0.2.0/Vyrra-macOS-Apple-Silicon.zip) |
 | Ubuntu 24.04, Intel or AMD 64-bit | [Desktop 0.1.1 preview (.deb)](https://github.com/rc-brunner/vyrra-community/releases/download/linux-v0.1.1/Vyrra-Linux-x86_64.deb) |
 
-If you install the direct Android APK, use GitHub for updates. The Google Play edition uses a different signing certificate. On Linux, copy transcripts from the library. See the [Linux release notes](https://github.com/rc-brunner/vyrra-community/releases/tag/linux-v0.1.1) for the supported features and installation steps.
+The Mac app updates itself from 0.2.0 on: choose **Update available** in the sidebar when it appears. If you have 0.1, download 0.2.0 once. [How desktop updates work](docs/desktop-updates.md). If you install the direct Android APK, use GitHub for updates. The Google Play edition uses a different signing certificate. On Linux, copy transcripts from the library. See the [Linux release notes](https://github.com/rc-brunner/vyrra-community/releases/tag/linux-v0.1.1) for the supported features and installation steps.
 
 ## Desktop
 
@@ -21,11 +21,11 @@ The desktop app includes a microphone, push-to-talk and hands-free shortcuts, WA
 
 Read how the Windows app handles audio, saved transcripts, model downloads and optional meeting participants in [Windows privacy](docs/windows-privacy.md).
 
-The next desktop release adds **Models** to the sidebar, with ten Whisper speech models and the optional Qwen writing model. [Model downloads and desktop controls](docs/desktop-interactions.md).
+**Models** in the sidebar offers ten Whisper speech models and the optional Qwen writing model. It is in the Mac 0.2.0 release and the source. [Model downloads and desktop controls](docs/desktop-interactions.md).
 
 ## Meetings and feedback
 
-Choose an accepted calendar call to open locally, or schedule a named participant on your own Attendee server. Choose a participant picture under **Settings → Meetings**. The local writing model supports summaries and transcript questions. Core dictation stays free and uncapped. See the setup and platform limits in the [meeting guide](docs/meetings.md).
+On a Mac, choose **Start notes** to take notes on any call, with no bot to invite. Vyrra transcribes your microphone and your Mac’s audio as the call goes, and you type your own notes alongside. Choose **Done** and the local writing model drafts AI notes you can ask questions about. You can also open an accepted calendar call locally, or schedule a named participant on your own Attendee server. Choose a participant picture under **Settings → Meetings**. Core dictation stays free and uncapped. See the setup and platform limits in the [meeting guide](docs/meetings.md).
 
 **Settings → Dictation** offers Studio latch, Classic, Soft click, Felt thud, Porcelain and Off, with a preview of both cues. Desktop panel sounds are optional. The iPhone sound picker is in Style and Profile.
 

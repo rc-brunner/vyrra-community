@@ -1,5 +1,19 @@
 # Meetings
 
+## Take notes now
+
+Press **Start notes** in the sidebar, or next to a meeting under **Coming up**. There is no bot to invite and nothing to schedule. Vyrra transcribes your microphone and your computer’s audio, so it works with Zoom, Google Meet, Teams, Slack or a call in any browser. Tell the people in the meeting that you are taking notes.
+
+The first time on macOS, the system asks for Microphone and Screen & System Audio Recording access. Vyrra uses only the audio. If one is declined, notes continue with the other, and the note links to the matching System Settings pane.
+
+While notes run, the transcript fills in a few seconds behind the conversation. **Me** is your microphone and **Them** is everything else. Type your own notes in **My notes**, which saves as you type. A floating pill and the sidebar show the timer with pause and stop controls. Capture stops on its own after 20 minutes of silence.
+
+Press **Done** and Vyrra finishes the transcript, then writes **AI notes** with a summary, key points, decisions and action items. It uses the optional on-device writing model, a one-time download, and includes your own notes. Use **Ask** for questions such as “What did we decide about pricing?” Answers come only from that meeting and stay on the device. Rename, copy, export or delete a note from its page. **Meetings** lists every note with search.
+
+On macOS, connect Apple Calendar to list the next two days of meetings under **Coming up** with **Join** and **Start notes**. Calendar data is read on this Mac and is not uploaded.
+
+## Schedule notes ahead
+
 Open **Meetings** and choose the calendar-plus button. On macOS you can pick from Apple Calendar. On either platform you can import an `.ics` file. For an invitation with attendees, enter your calendar email to show accepted invitations. Select the occurrence, choose how to join and confirm. A file import is a snapshot. Cancel and reselect the occurrence if the organizer changes it. Apple Calendar plans follow updates while Vyrra is running.
 
 ## On this computer

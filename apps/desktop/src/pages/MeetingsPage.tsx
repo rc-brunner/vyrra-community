@@ -3,26 +3,38 @@ import {
   Calendar,
   CalendarPlus,
   CalendarDays,
-  Check,
-  Download,
+  ExternalLink,
   FileUp,
-  RefreshCw,
+  LoaderCircle,
+  NotebookPen,
+  Pause,
+  Play,
+  Search,
   Settings2,
   Square,
-  Trash2,
   X,
 } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { Button, EmptyState, PageHeader } from "../components/ui";
 import { QuietIcon } from "../components/QuietIcon";
-import { WritingTools } from "../components/WritingTools";
-import { isNativeDesktop } from "../lib/native";
-import { message, panelSound } from "../lib/dictation";
+import { MeetingNote } from "../components/MeetingNote";
+import { getNativePermissionStatus, isNativeDesktop } from "../lib/native";
+import { installModel, message, panelSound, useDictation } from "../lib/dictation";
 import {
   calendarCalls,
+  clock,
+  duration,
+  focusMeeting,
   isFinal,
   meetings,
+  noteTitle,
+  openMeetingLink,
+  pauseNotes,
   phaseName,
+  startNotes,
+  stopNotes,
+  upcomingMeetings,
+  useLiveNotes,
   type MeetingEvent,
   type MeetingMode,
   type MeetingPlan,
@@ -37,6 +49,8 @@ const when = (time: number) =>
     hour: "numeric",
     minute: "2-digit",
   });
+const time = (ms: number) =>
+  new Date(ms).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
 function AddMeeting({
   view,
   done,
@@ -89,6 +103,9 @@ function AddMeeting({
           });
       }}
     >
+      <p className="text-sm leading-6 text-ink-soft">
+        Schedule notes ahead of time. Vyrra opens the call at its start and takes notes until it ends, or sends your self-hosted participant.
+      </p>
       <div className="flex items-center gap-2">
         {mac && (
           <Button
@@ -223,150 +240,334 @@ function AddMeeting({
     </form>
   );
 }
-function MeetingRow({
-  plan,
-  reload,
-}: {
-  plan: MeetingPlan;
-  reload: () => Promise<void>;
-}) {
-  const [open, setOpen] = useState(false),
-    [del, setDel] = useState(false),
-    [error, setError] = useState(""),
-    [busy, setBusy] = useState(false);
-  const closed = isFinal(plan.phase);
-  async function run(op: () => Promise<unknown>) {
-    setBusy(true);
-    setError("");
-    try {
-      await op();
-      await reload();
-    } catch (e) {
-      setError(message(e));
-    } finally {
-      setBusy(false);
-    }
-  }
-  const action = (action: string) =>
-    run(() => invoke("meeting_action", { key: plan.key, action }));
+
+function SpeechSetup() {
+  const state = useDictation();
+  const [error, setError] = useState("");
+  const preparing = state.model === "checking" || state.model === "installing";
   return (
-    <article className="vyrra-transcript" data-open={open}>
-      <div className="vyrra-transcript-row">
-        <button
-          className="vyrra-row-summary flex-1 flex-col items-start text-left"
-          type="button"
-          aria-expanded={open}
-          onClick={() => {panelSound(open);setOpen(!open);}}
-        >
-          <span className="block truncate text-sm font-medium text-ink">
-            {plan.event.title}
-          </span>
-          <span className="text-xs text-ink-soft">
-            {when(plan.event.startMs)} · {phaseName(plan.phase)}
-          </span>
-        </button>
-        <div className="vyrra-row-actions">
-          {plan.mode === "participant" && !closed && (
-            <QuietIcon
-              icon={RefreshCw}
-              label="Refresh participant"
-              disabled={busy}
-              onClick={() => void action("refresh")}
-            />
-          )}
-          {closed ? (
-            <QuietIcon
-              icon={Trash2}
-              label="Delete meeting notes"
-              onClick={() => {
-                setOpen(true);
-                setDel(true);
-              }}
-            />
-          ) : (
-            <QuietIcon
-              icon={Square}
-              label={
-                plan.phase === "scheduled"
-                  ? "Cancel scheduled meeting"
-                  : "Stop meeting notes"
-              }
-              disabled={busy}
-              onClick={() => void action("stop")}
-            />
-          )}
-        </div>
-      </div>
-      {open && (
-        <div className="quiet-panel space-y-3 p-3">
-          {plan.notes && (
-            <p className="whitespace-pre-wrap text-sm text-ink">{plan.notes}</p>
-          )}
-          {plan.transcript ? (
-            <>
-              <details>
-                <summary className="text-sm text-ink-soft">Transcript</summary>
-                <p className="whitespace-pre-wrap py-2 text-sm text-ink">
-                  {plan.transcript}
-                </p>
-              </details>
-              <div className="flex items-center gap-1">
-                <QuietIcon
-                  icon={Download}
-                  label="Export meeting notes and transcript"
-                  onClick={() =>
-                    void run(() =>
-                      invoke("dictation_export", {
-                        text: [plan.event.title, plan.notes, plan.transcript]
-                          .filter(Boolean)
-                          .join("\n\n"),
-                      }),
-                    )
-                  }
-                />
-                <WritingTools source={plan.transcript} initial="meetingNotes" />
-              </div>
-            </>
-          ) : (
-            <p className="text-sm text-ink-soft">
-              {closed
-                ? "No transcript was captured."
-                : plan.mode === "local"
-                  ? "Keep Vyrra open until the call ends."
-                  : "Your server manages this participant."}
-            </p>
-          )}
-          {del && (
-            <div className="flex items-center gap-2">
-              <Button
-                variant="danger"
-                disabled={busy}
-                onClick={() => void action("delete")}
-              >
-                Delete local notes
-              </Button>
-              <QuietIcon
-                icon={X}
-                label="Keep meeting notes"
-                onClick={() => setDel(false)}
-              />
-            </div>
-          )}
-        </div>
-      )}
-      {(error || plan.error) && (
-        <p role="status" className="px-3 py-2 text-xs text-ink-soft">
-          {error || plan.error}
+    <div className="space-y-3">
+      <p className="text-sm leading-6 text-ink-soft">
+        {preparing
+          ? state.model === "installing"
+            ? "Downloading the speech model. Notes can start as soon as it’s ready."
+            : "Getting the speech model ready…"
+          : "First, download the on-device speech model (Whisper Base · 148 MB). Audio never leaves this Mac."}
+      </p>
+      <Button
+        disabled={preparing}
+        onClick={() => {
+          setError("");
+          installModel(false).catch((e: unknown) => setError(message(e)));
+        }}
+      >
+        {preparing ? <LoaderCircle size={15} className="animate-spin" /> : <NotebookPen size={15} />}
+        {preparing ? "Preparing…" : "Download speech model"}
+      </Button>
+      {error && (
+        <p role="alert" className="text-sm text-ink-soft">
+          {error}
         </p>
       )}
-    </article>
+    </div>
   );
 }
+
+function StartCard({ view, onStarted }: { view: MeetingView | undefined; onStarted: () => void }) {
+  const live = useLiveNotes();
+  const native = isNativeDesktop();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [firstRun, setFirstRun] = useState(false);
+  useEffect(() => {
+    if (!native) return;
+    let mounted = true;
+    void getNativePermissionStatus()
+      .then((p) => {
+        if (mounted) setFirstRun(p.screenCapture !== "granted");
+      })
+      .catch(() => {});
+    return () => {
+      mounted = false;
+    };
+  }, [native]);
+  if (live)
+    return (
+      <section className="start-card" aria-label="Notes in progress">
+        <div className="flex min-w-0 flex-1 items-center gap-3">
+          <span className="notes-dot" data-paused={live.paused} aria-hidden="true" />
+          <div className="min-w-0">
+            <p className="truncate text-base font-semibold text-ink">{live.title || "Meeting notes"}</p>
+            <p className="text-sm text-ink-soft">
+              {live.paused ? "Paused" : "Taking notes"} · <span className="font-mono tabular-nums">{clock(live.elapsedMs)}</span>
+            </p>
+          </div>
+        </div>
+        <div className="flex items-center gap-1">
+          <QuietIcon
+            icon={live.paused ? Play : Pause}
+            label={live.paused ? "Resume notes" : "Pause notes"}
+            onClick={() => void pauseNotes(!live.paused).catch((e: unknown) => setError(message(e)))}
+          />
+          <QuietIcon icon={Square} label="Stop notes" onClick={() => void stopNotes().catch((e: unknown) => setError(message(e)))} />
+          <a className="vyrra-button recorder-primary" href={`#/meetings/${live.key}`}>
+            Open notes
+          </a>
+        </div>
+      </section>
+    );
+  return (
+    <section className="start-card" aria-label="Start notes">
+      <div className="min-w-0 flex-1 space-y-1">
+        <h2 className="text-base font-semibold text-ink">Take notes on any call</h2>
+        <p className="text-sm leading-6 text-ink-soft">
+          Vyrra transcribes your microphone and your Mac’s audio — Zoom, Meet, Teams, or anything else — then writes the notes when you’re done. Everything stays on this Mac.
+        </p>
+        {firstRun && native && view?.ready && (
+          <p className="text-xs leading-5 text-ink-faint">
+            The first time, macOS asks you to allow the microphone and Screen &amp; System Audio Recording. Vyrra only uses the audio.
+          </p>
+        )}
+      </div>
+      <div className="shrink-0">
+        {native && view && !view.ready ? (
+          <SpeechSetup />
+        ) : (
+          <Button
+            className="start-button"
+            disabled={!native || !view || busy}
+            onClick={() => {
+              setBusy(true);
+              setError("");
+              startNotes()
+                .then((key) => {
+                  onStarted();
+                  window.location.hash = `/meetings/${key}`;
+                })
+                .catch((e: unknown) => setError(message(e)))
+                .finally(() => setBusy(false));
+            }}
+          >
+            {busy ? <LoaderCircle size={16} className="animate-spin" /> : <NotebookPen size={16} />}
+            Start notes
+          </Button>
+        )}
+      </div>
+      {error && (
+        <p role="alert" className="basis-full text-sm text-ink-soft">
+          {error}
+        </p>
+      )}
+    </section>
+  );
+}
+
+function ComingUp({ view }: { view: MeetingView }) {
+  const [calendar, setCalendar] = useState<{ events: MeetingEvent[]; at: number } | null>(null);
+  const [blocked, setBlocked] = useState("");
+  const [busy, setBusy] = useState("");
+  const [error, setError] = useState("");
+  const live = useLiveNotes();
+  const load = useCallback(async (prompt: boolean) => {
+    try {
+      const events = await upcomingMeetings(prompt);
+      setCalendar({ events, at: Date.now() });
+      setBlocked("");
+    } catch (e) {
+      setBlocked(message(e));
+    }
+  }, []);
+  useEffect(() => {
+    let mounted = true;
+    const read = () =>
+      upcomingMeetings(false)
+        .then((items) => {
+          if (mounted) {
+            setCalendar({ events: items, at: Date.now() });
+            setBlocked("");
+          }
+        })
+        .catch((e: unknown) => {
+          if (mounted) setBlocked(message(e));
+        });
+    void read();
+    const timer = setInterval(() => void read(), 60_000);
+    return () => {
+      mounted = false;
+      clearInterval(timer);
+    };
+  }, []);
+  const now = calendar?.at ?? 0;
+  const soon = (calendar?.events ?? []).filter((e) => e.endMs > now).slice(0, 5);
+  const started = new Set(view.plans.map((p) => p.event.uid));
+  return (
+    <section aria-labelledby="coming-up" className="space-y-2">
+      <h2 id="coming-up" className="note-section-title">
+        Coming up
+      </h2>
+      {blocked ? (
+        <div className="flex flex-wrap items-center gap-3 rounded-control border border-dashed border-line p-3">
+          <CalendarDays size={16} className="text-ink-faint" aria-hidden="true" />
+          <p className="flex-1 text-sm text-ink-soft">
+            {/Allow Calendar/.test(blocked) ? "See today’s meetings here and start notes in one click." : blocked}
+          </p>
+          {/Allow Calendar/.test(blocked) && (
+            <>
+              <Button variant="secondary" onClick={() => void load(true)}>
+                Connect Calendar
+              </Button>
+              <button
+                type="button"
+                className="text-xs text-ink-soft underline underline-offset-4"
+                onClick={() => void invoke("meeting_open_settings", { pane: "calendar" }).catch(() => {})}
+              >
+                Privacy settings
+              </button>
+            </>
+          )}
+        </div>
+      ) : calendar === null ? (
+        <p role="status" className="text-sm text-ink-soft">
+          Checking your calendar…
+        </p>
+      ) : soon.length === 0 ? (
+        <p className="text-sm text-ink-soft">Nothing else on your calendar in the next two days.</p>
+      ) : (
+        <ul className="vyrra-transcript-list">
+          {soon.map((e) => {
+            const happening = e.startMs <= now;
+            return (
+              <li key={e.uid} className="upcoming-row">
+                <span className="upcoming-time" data-now={happening}>
+                  {happening ? "Now" : new Date(e.startMs).toDateString() === new Date(now).toDateString() ? time(e.startMs) : when(e.startMs)}
+                </span>
+                <span className="min-w-0 flex-1 truncate text-sm font-medium text-ink">{e.title}</span>
+                {e.url && (
+                  <QuietIcon icon={ExternalLink} label={`Join ${e.title}`} onClick={() => void openMeetingLink(e.url).catch((err: unknown) => setError(message(err)))} />
+                )}
+                <Button
+                  variant={happening ? "primary" : "secondary"}
+                  disabled={Boolean(live) || busy === e.uid || !view.ready}
+                  onClick={() => {
+                    setBusy(e.uid);
+                    setError("");
+                    startNotes(undefined, e)
+                      .then((key) => {
+                        window.location.hash = `/meetings/${key}`;
+                      })
+                      .catch((err: unknown) => setError(message(err)))
+                      .finally(() => setBusy(""));
+                  }}
+                >
+                  {started.has(e.uid) ? "Start again" : "Start notes"}
+                </Button>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      {error && (
+        <p role="alert" className="text-sm text-ink-soft">
+          {error}
+        </p>
+      )}
+    </section>
+  );
+}
+
+function statusOf(plan: MeetingPlan, view: MeetingView) {
+  if (view.active === plan.key) return plan.phase === "paused" ? "Paused" : plan.phase === "processing" ? "Finishing" : "Taking notes";
+  if (view.writing?.includes(plan.key)) return "Writing notes…";
+  if (isFinal(plan.phase)) return plan.durationMs ? duration(plan.durationMs) : phaseName(plan.phase);
+  return phaseName(plan.phase);
+}
+function snippet(plan: MeetingPlan) {
+  const summary = /##\s*Summary\s*\n+([^\n#]+)/i.exec(plan.notes)?.[1];
+  const text = summary ?? (plan.mine?.trim() || plan.transcript.replace(/^\[[\d:]+\]\s*/gm, "").replace(/^[^:\n]{1,40}:\s*/gm, ""));
+  return text.replace(/\s+/g, " ").trim().slice(0, 160);
+}
+
+function NotesList({ view }: { view: MeetingView }) {
+  const [query, setQuery] = useState("");
+  const q = query.trim().toLowerCase();
+  const plans = q
+    ? view.plans.filter((p) =>
+        [noteTitle(p), p.mine ?? "", p.notes, p.transcript].some((t) => t.toLowerCase().includes(q)),
+      )
+    : view.plans;
+  if (!view.plans.length)
+    return (
+      <EmptyState
+        icon={<NotebookPen size={22} />}
+        title="No notes yet"
+        description="When a meeting starts, press Start notes. Your notes, transcript and summary will appear here."
+      />
+    );
+  return (
+    <section aria-labelledby="all-notes" className="space-y-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 id="all-notes" className="note-section-title">
+          All notes
+        </h2>
+        <label className="model-search">
+          <Search size={14} aria-hidden="true" />
+          <input
+            type="search"
+            aria-label="Search notes"
+            placeholder="Search notes"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+        </label>
+      </div>
+      {plans.length ? (
+        <ul className="vyrra-transcript-list">
+          {plans.map((p) => {
+            const live = view.active === p.key;
+            return (
+              <li key={p.key}>
+                <a className="note-row" href={`#/meetings/${p.key}`}>
+                  <span className="flex min-w-0 items-center gap-2">
+                    {live && <span className="notes-dot" aria-hidden="true" />}
+                    <span className="truncate text-sm font-medium text-ink">{noteTitle(p)}</span>
+                  </span>
+                  <span className="text-xs text-ink-soft">
+                    {when(p.startedMs || p.event.startMs)} · {statusOf(p, view)}
+                  </span>
+                  {snippet(p) && <span className="note-snippet">{snippet(p)}</span>}
+                </a>
+              </li>
+            );
+          })}
+        </ul>
+      ) : (
+        <p role="status" className="text-sm text-ink-soft">
+          No notes match “{query}”.
+        </p>
+      )}
+    </section>
+  );
+}
+
+const noteKey = () => /^#\/meetings\/([0-9a-f]{64})$/.exec(window.location.hash)?.[1] ?? null;
+function useMeetingKey() {
+  const [key, setKey] = useState(noteKey);
+  useEffect(() => {
+    const change = () => setKey(noteKey());
+    window.addEventListener("hashchange", change);
+    return () => window.removeEventListener("hashchange", change);
+  }, []);
+  return key;
+}
+
 export function MeetingsPage() {
   const [view, setView] = useState<MeetingView>(),
     [adding, setAdding] = useState(false),
     [error, setError] = useState("");
   const native = isNativeDesktop();
+  const key = useMeetingKey();
+  const live = useLiveNotes();
+  const busy = Boolean(live) || Boolean(view?.writing?.length);
   const reload = useCallback(async () => {
     setView(await meetings());
     setError("");
@@ -388,14 +589,28 @@ export function MeetingsPage() {
     void read();
     const timer = setInterval(() => {
       if (document.visibilityState === "visible") void read();
-    }, 3500);
+    }, busy ? 1000 : 3500);
     return () => {
       mounted = false;
       clearInterval(timer);
     };
-  }, [native]);
+  }, [native, busy, key]);
+  if (key) {
+    const plan = view?.plans.find((p) => p.key === key);
+    if (view && plan) return <MeetingNote key={plan.key} plan={plan} view={view} reload={reload} />;
+    return (
+      <div className="space-y-4">
+        <a href="#/meetings" className="model-route">
+          Meetings
+        </a>
+        <p role="status" className="text-sm text-ink-soft">
+          {error || (view ? "These notes were deleted." : "Opening notes…")}
+        </p>
+      </div>
+    );
+  }
   return (
-    <div className="space-y-5">
+    <div className="mx-auto max-w-4xl space-y-7">
       <PageHeader
         title="Meetings"
         actions={
@@ -408,11 +623,14 @@ export function MeetingsPage() {
               }}
             />
             <QuietIcon
-              label={adding ? "Close meeting picker" : "Schedule a meeting"}
+              label={adding ? "Close scheduling" : "Schedule notes ahead"}
               icon={adding ? X : CalendarPlus}
               aria-expanded={adding}
               disabled={!view}
-              onClick={() => {panelSound(adding);setAdding(!adding);}}
+              onClick={() => {
+                panelSound(adding);
+                setAdding(!adding);
+              }}
             />
           </div>
         }
@@ -427,52 +645,75 @@ export function MeetingsPage() {
           }}
         />
       )}
-      {view?.plans.length ? (
-        <div className="vyrra-transcript-list">
-          {view.plans.map((p) => (
-            <MeetingRow key={p.key} plan={p} reload={reload} />
-          ))}
-        </div>
-      ) : native && !view && !error ? (
+      <StartCard view={view} onStarted={() => void reload()} />
+      {native && view && <ComingUp view={view} />}
+      {view ? (
+        <NotesList view={view} />
+      ) : native && !error ? (
         <p role="status">Loading meetings…</p>
       ) : (
         <EmptyState
-          icon={<CalendarDays size={22} />}
-          title="No meetings yet"
-          description="Choose a calendar call to take notes."
+          icon={<NotebookPen size={22} />}
+          title="No notes yet"
+          description="Open Vyrra Desktop on your Mac to take meeting notes."
         />
       )}
     </div>
   );
 }
+
+/** The always-on-top pill shown while notes are being taken. */
 export function MeetingIndicator() {
-  const [phase, setPhase] = useState("opening");
-  useEffect(() => {
-    let mounted = true;
-    const read = () =>
-      void invoke<string>("meeting_indicator_phase")
-        .then((p) => {
-          if (mounted) setPhase(p);
-        })
-        .catch(() => {});
-    read();
-    const id = setInterval(read, 600);
-    return () => {
-      mounted = false;
-      clearInterval(id);
-    };
-  }, []);
+  const live = useLiveNotes();
+  const level = live ? Math.max(live.me, live.them) : 0;
+  const label = !live
+    ? "Notes saved"
+    : live.phase === "opening"
+      ? "Starting…"
+      : live.phase === "processing"
+        ? "Finishing…"
+        : live.paused
+          ? "Paused"
+          : "Taking notes";
   return (
-    <main className="flex h-screen items-center justify-between gap-2 bg-surface px-3 text-ink">
-      <Calendar size={18} />
-      <span role="status" className="text-sm font-medium">
-        {phase === "taking_notes" ? "Taking meeting notes" : "Opening meeting"}
+    <main className="meeting-pill">
+      <button
+        type="button"
+        className="meeting-pill-open"
+        aria-label="Open meeting notes"
+        onClick={() => void focusMeeting(live?.key ?? null).catch(() => {})}
+      >
+        <span className="notes-dot" data-paused={!live || live.paused} aria-hidden="true" />
+        <span role="status" className="min-w-0 truncate text-sm font-semibold">
+          {label}
+        </span>
+        {live && <span className="font-mono text-xs tabular-nums text-ink-soft">{clock(live.elapsedMs)}</span>}
+      </button>
+      <span aria-hidden="true" className="mini-wave">
+        {[0.45, 0.85, 0.58, 1, 0.52].map((weight, i) => (
+          <i key={i} style={{ height: `${3 + 18 * weight * Math.sqrt(live?.paused ? 0 : level)}px` }} />
+        ))}
       </span>
-      <QuietIcon
-        label="Stop meeting notes"
-        icon={Check}
-        onClick={() => void invoke("meeting_stop_active")}
-      />
+      {live && live.phase !== "processing" && (
+        <>
+          <button
+            type="button"
+            className="meeting-pill-icon"
+            aria-label={live.paused ? "Resume notes" : "Pause notes"}
+            onClick={() => void pauseNotes(!live.paused).catch(() => {})}
+          >
+            {live.paused ? <Play size={15} /> : <Pause size={15} />}
+          </button>
+          <button
+            type="button"
+            className="meeting-pill-icon meeting-pill-stop"
+            aria-label="Stop notes"
+            onClick={() => void stopNotes().catch(() => {})}
+          >
+            <Square size={12} fill="currentColor" />
+          </button>
+        </>
+      )}
     </main>
   );
 }

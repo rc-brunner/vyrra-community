@@ -10,7 +10,7 @@ Choosing **Save to Library** stores a transcript in Vyrra’s local app data. Yo
 
 ## Model downloads
 
-If you choose **Download speech model** or install the optional writing model online, Vyrra downloads model files from Hugging Face. The download service receives ordinary connection information such as your IP address. You can also select model files you already have. Vyrra includes no advertising or third-party analytics SDK.
+If you choose **Download speech model** or install the optional writing model online, Vyrra downloads model files from Hugging Face. The download service receives ordinary connection information such as your IP address. You can also select model files you already have. Vyrra includes no advertising or third-party analytics SDK. The Windows app doesn't check for updates. You download new versions from the Releases page yourself. [Desktop updates](desktop-updates.md)
 
 ## Meeting notes
 

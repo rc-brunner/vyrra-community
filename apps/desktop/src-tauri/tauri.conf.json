@@ -1,7 +1,7 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "Vyrra Desktop",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "identifier": "com.runnerconcepts.vyrra.desktop",
   "build": {
     "frontendDist": "../dist",
@@ -41,7 +41,7 @@
         "label": "meeting-indicator",
         "url": "index.html#/meeting-indicator",
         "title": "Vyrra meeting notes",
-        "width": 284,
+        "width": 304,
         "height": 60,
         "resizable": false,
         "visible": false,
@@ -55,6 +55,14 @@
     ],
     "security": {
       "csp": "default-src 'self' customprotocol: asset:; connect-src ipc: http://ipc.localhost; img-src 'self' asset: data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self'; script-src 'self'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'"
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDFEMkE1NDE3QzM2NkRFODUKUldTRjNtYkRGMVFxSGRzSjdYWUZWQXUvUFFmbndsUGM0U0Zxd2w2M05odkViQ2ppbHNBWEo1cWgK",
+      "endpoints": [
+        "https://raw.githubusercontent.com/rc-brunner/vyrra-community/main/updates/desktop/latest.json"
+      ]
     }
   },
   "bundle": {

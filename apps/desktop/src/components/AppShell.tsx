@@ -18,6 +18,8 @@ import {
   type RouteId,
 } from "../lib/navigation";
 import { BrandMark } from "./BrandMark";
+import { StartNotes } from "./StartNotes";
+import { UpdateButton } from "./UpdateButton";
 
 const navigation = [
   {
@@ -148,15 +150,22 @@ export function AppShell({
           <BrandMark />
         </div>
 
+        <div className="pb-4">
+          <StartNotes />
+        </div>
+
         <nav aria-label="Primary" className="flex flex-1 flex-col gap-1">
           <NavigationItems route={route} />
         </nav>
+
+        <UpdateButton />
       </aside>
 
       <div className="md:pl-[13rem]">
         <header className="sticky top-0 z-20 border-b border-line bg-canvas/90 px-4 py-3 backdrop-blur-xl sm:px-6 md:hidden">
           <div className="mx-auto flex max-w-[92rem] items-center justify-between gap-4">
             <BrandMark compact />
+            <StartNotes compact />
           </div>
 
           <MobileNavigation route={route} />

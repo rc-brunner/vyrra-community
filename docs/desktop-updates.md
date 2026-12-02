@@ -1,0 +1,36 @@
+# Desktop updates
+
+Starting with 0.2.0, Vyrra Desktop for Apple silicon Macs updates itself. When a new version is out, **Update available** appears in the sidebar. One click downloads it, checks its signature, installs it and reopens Vyrra. **Settings → Updates** shows the installed version, the release notes and a **Check now** button.
+
+Vyrra never installs anything without your click. It won't restart while it is taking meeting notes, dictating, writing notes or downloading a model. If one of those starts while an update downloads, the update installs and Vyrra asks you to restart when you're done.
+
+## What the update check sends
+
+While Vyrra is open, it checks about twice a day by downloading one small file from GitHub: [`updates/desktop/latest.json`](https://raw.githubusercontent.com/rc-brunner/vyrra-community/main/updates/desktop/latest.json). The file names the latest version and where to download it. The request has no account, device ID, notes, audio or app version in it. GitHub receives ordinary connection information, such as your IP address and the user agent `tauri-plugin-updater`. When you update, the app is downloaded from the matching [GitHub release](https://github.com/rc-brunner/vyrra-community/releases).
+
+To stop the automatic checks, turn off **Check for updates automatically** in **Settings → Updates**. **Check now** and the Releases page still work.
+
+## How updates are verified
+
+Each update archive is signed with the project's update key. The app holds the matching public key and won't install an archive whose signature doesn't verify. The app inside the archive is signed with the Runner Concepts Developer ID and notarized by Apple, like the zip on the Releases page.
+
+## Upgrading from 0.1
+
+Versions before 0.2.0 can't update themselves. Download 0.2.0 once from [Releases](https://github.com/rc-brunner/vyrra-community/releases), quit Vyrra and replace the app in Applications. After that, updates take one click.
+
+## Other platforms
+
+The Linux and Windows apps don't check for updates. **Settings → Updates** links to the Releases page, where new versions are published.
+
+## Publishing an update
+
+Maintainers publish a macOS update in this order:
+
+1. Bump the version in `apps/desktop/src-tauri/tauri.conf.json`, `apps/desktop/src-tauri/Cargo.toml` and `apps/desktop/package.json`.
+2. Build the app, sign it with the Developer ID, then notarize and staple it.
+3. Archive the stapled app with its bundle folder at the top: `COPYFILE_DISABLE=1 tar -czf Vyrra-Desktop-macOS-Apple-Silicon.app.tar.gz -C <folder> "Vyrra Desktop.app"`.
+4. Sign the archive with `tauri signer sign` and the update key.
+5. Attach the zip, the archive and its `.sig` file to a `macos-v<version>` release.
+6. Commit the new `updates/desktop/latest.json` to `main`. Set its version, notes and date, the `darwin-aarch64` download URL, and the contents of the `.sig` file. Apps see the update from then on.
+
+Test the archive with a local build before publishing. An archive that fails to install can strand users on the old version until they download a fixed one by hand.

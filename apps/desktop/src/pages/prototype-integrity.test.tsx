@@ -19,8 +19,9 @@ describe("truthful prototype capability boundaries", () => {
   it("renders a genuine empty meeting history instead of fake data", () => {
     render(<MeetingsPage />);
 
-    expect(screen.getByRole("heading", {name:"No meetings yet"})).toBeInTheDocument();
-    expect(screen.getByRole("button", {name:"Schedule a meeting"})).toBeDisabled();
+    expect(screen.getByRole("heading", {name:"No notes yet"})).toBeInTheDocument();
+    expect(screen.getByRole("button", {name:"Start notes"})).toBeDisabled();
+    expect(screen.getByRole("button", {name:"Schedule notes ahead"})).toBeDisabled();
     expect(screen.queryByText("State fixture")).not.toBeInTheDocument();
   });
 
