@@ -1,7 +1,7 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import ICAL from "ical.js";
-import { getNativePermissionStatus, isNativeDesktop, type PermissionState } from "./native";
+import { isNativeDesktop } from "./native";
 export interface MeetingEvent {
   uid: string;
   title: string;
@@ -85,17 +85,35 @@ export function warningPane(text: string): PrivacyPane | null {
   return null;
 }
 /**
- * Whether macOS lets Vyrra record the Mac’s audio, or null until it has answered. Checked again
- * whenever the window comes back to the front, which is when the user returns from System Settings.
+ * Whether macOS lets Vyrra record the Mac’s audio. "restart" means macOS reports access but this
+ * copy has been without it since it opened, and a running app gets the access when it is reopened.
+ */
+export type AudioAccess = "unsupported" | "not_granted" | "restart" | "granted";
+export const systemAudioAccess = (): Promise<AudioAccess> =>
+  isNativeDesktop() ? invoke<AudioAccess>("meeting_audio_access") : Promise.resolve("unsupported");
+/**
+ * What a note says about system audio. `about` is whether the note is missing the call’s audio.
+ * The repair clears Vyrra’s entry in System Settings, so it is offered only while macOS reports no
+ * access. A finished note is told the problem is gone. A running one can’t pick the audio up.
+ */
+export function systemAudioAdvice(access: AudioAccess | null, about: boolean, live: boolean) {
+  if (!about) return null;
+  if (access === "not_granted") return "repair";
+  if (access === "restart") return "restart";
+  return access === "granted" && !live ? "fixed" : null;
+}
+/**
+ * macOS’s answer about system audio, or null until it has given one. Checked again whenever the
+ * window comes back to the front, which is when the user returns from System Settings.
  */
 export function useSystemAudioAccess() {
-  const [access, setAccess] = useState<PermissionState | null>(null);
+  const [access, setAccess] = useState<AudioAccess | null>(null);
   useEffect(() => {
     let mounted = true;
     const check = () =>
-      void getNativePermissionStatus()
-        .then((p) => {
-          if (mounted) setAccess(p.screenCapture);
+      void systemAudioAccess()
+        .then((answer) => {
+          if (mounted) setAccess(answer);
         })
         .catch(() => {});
     check();

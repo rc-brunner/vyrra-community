@@ -1,7 +1,7 @@
 import {readFileSync} from "node:fs";
 import {resolve} from "node:path";
 import {describe,expect,it} from "vitest";
-import {calendarCalls,clock,duration,liveLabel,meetingLink,noteBlocks,noteText,noteTitle,transcriptTurns,warningPane,type LiveNotes,type MeetingPlan} from "./meetings";
+import {calendarCalls,clock,duration,liveLabel,meetingLink,noteBlocks,noteText,noteTitle,systemAudioAdvice,transcriptTurns,warningPane,type LiveNotes,type MeetingPlan} from "./meetings";
 const ics=(...props:string[])=>["BEGIN:VCALENDAR","VERSION:2.0","BEGIN:VEVENT","UID:studio-series","SUMMARY:Studio standup","URL:https://meet.google.com/aaa-bbbb-ccc",...props,"END:VEVENT","END:VCALENDAR"].join("\r\n");
 const now=Date.parse("2027-03-12T00:00Z");
 describe("meeting calendar import",()=>{
@@ -48,6 +48,21 @@ describe("meeting note text", () => {
     for (const text of others) expect(warningPane(text)).toBeNull();
     expect(warningPane("Meeting audio was interrupted.")).toBeNull();
     expect(warningPane("Allow Vyrra Desktop under Privacy & Security → Microphone.")).toBe("microphone");
+  });
+  it("offers the repair only while macOS reports no access, and never calls running notes fixed", () => {
+    // A note that has the call’s audio is told nothing.
+    for (const access of ["not_granted", "restart", "granted", "unsupported", null] as const)
+      for (const live of [true, false]) expect(systemAudioAdvice(access, false, live)).toBeNull();
+    for (const live of [true, false]) {
+      // The repair clears Vyrra’s entry in System Settings, so nothing else may offer it.
+      expect(systemAudioAdvice("not_granted", true, live)).toBe("repair");
+      expect(systemAudioAdvice("restart", true, live)).toBe("restart");
+      expect(systemAudioAdvice("unsupported", true, live)).toBeNull();
+      expect(systemAudioAdvice(null, true, live)).toBeNull();
+    }
+    expect(systemAudioAdvice("granted", true, false)).toBe("fixed");
+    // Notes in progress can’t pick the audio up, so they aren’t told the problem is gone.
+    expect(systemAudioAdvice("granted", true, true)).toBeNull();
   });
   it("reads a small Markdown subset for generated notes", () => {
     expect(noteBlocks("## **Summary**\nWe agreed.\n- Point\n  - Detail\n- [ ] Sam: send deck\n- [x] Done\n1. First")).toEqual([

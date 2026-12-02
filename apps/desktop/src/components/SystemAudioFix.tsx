@@ -17,8 +17,8 @@ export function SystemAudioFix({ live = false }: { live?: boolean }) {
         <p className="font-semibold">Two steps left, in System Settings:</p>
         <ol className="list-decimal space-y-1 pl-5">
           <li>
-            Turn on Vyrra Desktop in the first list, Screen &amp; System Audio Recording. If it isn’t there, click +
-            below that list and choose Vyrra Desktop from Applications.
+            Turn on Vyrra Desktop in the list at the top of the page that opened. If it isn’t there, click + below
+            that list and choose Vyrra Desktop from Applications.
           </li>
           <li>
             Choose Quit &amp; Reopen when macOS asks. If it doesn’t ask, quit Vyrra and open it again.

@@ -51,10 +51,10 @@ unsafe extern "C" {
 /// Shown when macOS turns the capture down. macOS keeps this permission against the signature of
 /// the copy that first asked for it, so a copy signed differently is refused without a prompt
 /// while its switch still shows on. The note view matches the setting's name to offer the repair.
-#[cfg(target_os = "macos")]
+#[cfg(any(test, target_os = "macos"))]
 const AUDIO_REFUSED: &str = "Vyrra can only hear your microphone, so the other people on this call are missing from these notes. macOS isn’t letting Vyrra record your Mac’s audio, even if Screen & System Audio Recording looks switched on.";
 /// Why only the microphone is being recorded.
-#[cfg(target_os = "macos")]
+#[cfg(any(test, target_os = "macos"))]
 fn capture_warning(source: &str, refused: bool) -> &'static str {
     if refused {
         AUDIO_REFUSED
@@ -71,9 +71,13 @@ impl RemoteAudio {
         let mut refused = false;
         // Swift retains the stream until Drop on this same worker.
         let handle = unsafe { vyrra_meeting_audio_open(id.as_ptr(), &mut refused) };
-        std::ptr::NonNull::new(handle)
-            .map(Self)
-            .ok_or_else(|| capture_warning(source, refused))
+        let opened = std::ptr::NonNull::new(handle).map(Self);
+        // A failure that isn't a refusal, such as a meeting app that isn't open, says nothing
+        // about access.
+        if opened.is_some() || refused {
+            super::system_audio_answered(opened.is_some());
+        }
+        opened.ok_or_else(|| capture_warning(source, refused))
     }
     fn drain(&self) -> Result<Vec<f32>> {
         let mut samples = vec![0.0; 16000 * 120];
@@ -363,6 +367,11 @@ pub fn run(app: &AppHandle, state: &Meetings, plan: &Plan) -> Result<()> {
                     l.warning = Some(error.into());
                     l.mic_only = true;
                 });
+                // Keep the reason with the note, so it still says why the rest has one side.
+                let _ = state.change(key, |p| {
+                    p.error = Some(error.into());
+                    Ok(())
+                });
                 Vec::new()
             }
             None => Vec::new(),
@@ -442,7 +451,7 @@ impl Meetings {
     }
 }
 
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(test)]
 mod tests {
     use super::*;
     #[test]

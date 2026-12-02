@@ -350,6 +350,15 @@ function StartCard({ view, onStarted }: { view: MeetingView | undefined; onStart
           </InlineNotice>
         </div>
       )}
+      {native && view?.ready && access === "restart" && (
+        <div className="basis-full">
+          <InlineNotice tone="warning" title="Reopen Vyrra to hear your Mac’s audio">
+            <p>
+              System audio is switched on, but Vyrra has to restart to use it. Quit Vyrra and open it again before your next notes.
+            </p>
+          </InlineNotice>
+        </div>
+      )}
       {error && (
         <p role="alert" className="basis-full text-sm text-ink-soft">
           {error}
@@ -671,7 +680,7 @@ export function MeetingIndicator() {
         type="button"
         className="meeting-pill-open"
         aria-label={micOnly ? "Open meeting notes. Only your microphone is being recorded." : "Open meeting notes"}
-        title={micOnly ? "Vyrra can only hear your microphone. Open the note to fix it." : undefined}
+        title={micOnly ? "Vyrra can only hear your microphone. Open the note to see why." : undefined}
         onClick={() => void focusMeeting(live?.key ?? null).catch(() => {})}
       >
         <span className="notes-dot" data-paused={!live || live.paused} data-warn={micOnly} aria-hidden="true" />

@@ -67,6 +67,7 @@ pub fn run() {
             meetings::meeting_open_link,
             meetings::meeting_open_settings,
             meetings::meeting_repair_audio,
+            meetings::meeting_audio_access,
             runtime_status,
             native_permission_status,
             request_native_permission,

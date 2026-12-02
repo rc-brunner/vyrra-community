@@ -25,8 +25,8 @@ pub fn peak(pcm: &[f32]) -> f32 {
 
 /// Frames in a row that count as sustained sound (100 ms). Clicks and key taps are shorter.
 const RUN: usize = 5;
-/// Sustained sound a chunk needs before it is decoded (300 ms).
-const VOICED: usize = 15;
+/// Sustained sound a chunk needs before it is decoded (140 ms). A reply as short as "Yep" has it.
+const VOICED: usize = 7;
 
 /// Whether a chunk holds sustained sound well above its own noise floor. Room noise, typing and
 /// clicks fail this test, so Whisper never sees them and can't invent phrases such as
@@ -165,7 +165,8 @@ const FILLER: [&str; 12] = [
     "please like and subscribe",
     "subscribe to my channel",
 ];
-/// Short replies that are filler only when they are everything a chunk says.
+/// Parting words that are filler only when a chunk says nothing else. Whisper writes them over
+/// coughs and bumps far more often than anyone says them alone, so a real lone "Thanks." is lost.
 const FILLER_ALONE: [&str; 6] = [
     "you",
     "thank you",
@@ -175,18 +176,26 @@ const FILLER_ALONE: [&str; 6] = [
     "bye bye",
 ];
 
-/// Lower-case words without punctuation, so "I’ll see you next time!" reads "ill see you next time".
+/// Lower-case words without punctuation, so "I’ll see you next time!" reads "ill see you next time"
+/// and "Bye-bye." reads "bye bye".
 fn comparable(text: &str) -> String {
-    text.split_whitespace()
-        .map(|w| {
-            w.chars()
+    let mut out = String::with_capacity(text.len());
+    for word in text.split(|c: char| c.is_whitespace() || matches!(c, '-' | '–' | '—')) {
+        let start = out.len();
+        if start > 0 {
+            out.push(' ');
+        }
+        out.extend(
+            word.chars()
                 .filter(|c| c.is_alphanumeric())
-                .collect::<String>()
-                .to_lowercase()
-        })
-        .filter(|w| !w.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ")
+                .flat_map(char::to_lowercase),
+        );
+        // Punctuation alone is not a word. Take back its space too.
+        if out.len() == start + usize::from(start > 0) {
+            out.truncate(start);
+        }
+    }
+    out
 }
 
 /// Splits after `.`, `!`, `?` or `…` followed by a space, so "3.5" stays whole.
@@ -213,22 +222,50 @@ fn sentences(text: &str) -> Vec<&str> {
     out
 }
 
-/// Drops sentences Whisper invents over silence, and repeats of a sentence it loops on.
+/// Drops sentences Whisper invents over silence, and the repeats when it loops on one sentence.
 /// `None` when nothing real is left.
 fn without_filler(text: &str) -> Option<String> {
-    let mut kept: Vec<&str> = Vec::new();
-    let mut last = String::new();
+    // Each kept sentence with its comparable form.
+    let mut kept: Vec<(String, &str)> = Vec::new();
+    // How many times in a row the last kept sentence has come up.
+    let mut run = 0;
     for sentence in sentences(text) {
         let key = comparable(sentence);
-        if key.is_empty() || FILLER.contains(&key.as_str()) || key == last {
+        if key.is_empty() || FILLER.contains(&key.as_str()) {
             continue;
         }
-        last = key;
-        kept.push(sentence);
+        let repeat = kept.last().is_some_and(|(last, _)| *last == key);
+        run = if repeat { run + 1 } else { 1 };
+        match run {
+            // Said twice is emphasis: "No. No."
+            1 | 2 => kept.push((key, sentence)),
+            // A third time in a row is the model looping. Keep the first alone.
+            3 => {
+                kept.pop();
+            }
+            _ => {}
+        }
     }
-    let out = kept.join(" ");
-    let key = comparable(&out);
-    (!key.is_empty() && !FILLER_ALONE.contains(&key.as_str())).then_some(out)
+    if kept
+        .iter()
+        .all(|(key, _)| FILLER_ALONE.contains(&key.as_str()))
+    {
+        return None;
+    }
+    Some(
+        kept.iter()
+            .map(|(_, sentence)| *sentence)
+            .collect::<Vec<_>>()
+            .join(" "),
+    )
+}
+
+/// A saved line's `mm:ss` stamp and the rest, or `None` for a line saved without one.
+fn stamped(line: &str) -> Option<(&str, &str)> {
+    let (time, rest) = line.strip_prefix('[')?.split_once("] ")?;
+    time.bytes()
+        .all(|b| b.is_ascii_digit() || b == b':')
+        .then_some((time, rest))
 }
 
 /// A saved transcript without filler, for display and for the writing model. Notes saved before
@@ -239,9 +276,7 @@ pub fn tidy(transcript: &str) -> String {
         .filter_map(|line| {
             let line = line.trim_end();
             // "[mm:ss] Who: words": keep the prefix and filter the words.
-            let at = line
-                .strip_prefix('[')
-                .and_then(|rest| rest.split_once("] "))
+            let at = stamped(line)
                 .and_then(|(_, rest)| rest.split_once(": "))
                 .map(|(_, words)| line.len() - words.len());
             match at {
@@ -307,13 +342,7 @@ pub fn plain(transcript: &str) -> Vec<&str> {
         .lines()
         .map(|line| {
             let line = line.trim();
-            match line
-                .strip_prefix('[')
-                .and_then(|rest| rest.split_once("] "))
-            {
-                Some((time, text)) if time.bytes().all(|b| b.is_ascii_digit() || b == b':') => text,
-                _ => line,
-            }
+            stamped(line).map_or(line, |(_, text)| text)
         })
         .filter(|l| !l.is_empty())
         .collect()
@@ -541,6 +570,24 @@ mod tests {
             typing[at..at + 160].iter_mut().for_each(|s| *s += 0.5);
         }
         assert!(!has_speech(&typing));
+        // One knock on the desk: 60 ms.
+        let mut knock = noise(RATE * 6, 0.001, 15);
+        voice(&mut knock, RATE * 2, RATE * 3 / 50, 0.3);
+        assert!(!has_speech(&knock));
+    }
+    #[test]
+    fn a_one_word_reply_is_speech() {
+        // Six seconds of listening with a single "Yep": 200 ms, wherever it falls in a frame.
+        for offset in [0, FRAME / 2, FRAME - 1] {
+            let mut reply = noise(RATE * 6, 0.001, 17);
+            voice(&mut reply, RATE * 3 + offset, RATE / 5, 0.05);
+            assert!(has_speech(&reply), "offset {offset}");
+        }
+        // "OK": two short syllables with a stop between them.
+        let mut ok = noise(RATE * 6, 0.001, 19);
+        voice(&mut ok, RATE * 3, RATE * 7 / 50, 0.05);
+        voice(&mut ok, RATE * 3 + RATE / 5, RATE * 7 / 50, 0.05);
+        assert!(has_speech(&ok));
     }
     #[test]
     fn sustained_voices_are_speech_even_when_quiet() {
@@ -577,10 +624,38 @@ mod tests {
             Some("I'm going to go.".into())
         );
         assert_eq!(
+            clean("Yeah. Yeah. Yeah. Yeah. Okay."),
+            Some("Yeah. Okay.".into())
+        );
+        // Said twice is the speaker's emphasis, not the model looping.
+        assert_eq!(clean("No. No."), Some("No. No.".into()));
+        assert_eq!(
+            clean("Zero. Zero. Seven."),
+            Some("Zero. Zero. Seven.".into())
+        );
+        // Parting words alone are what the model writes over noise, however many there are.
+        assert_eq!(clean("Thank you. Thank you."), None);
+        assert_eq!(clean("Thanks. Bye-bye."), None);
+        assert_eq!(clean("Bye-bye!"), None);
+        assert_eq!(
+            clean("Thanks. Talk tomorrow."),
+            Some("Thanks. Talk tomorrow.".into())
+        );
+        // The cost: a video sign-off is removed even on the rare occasion someone says it.
+        assert_eq!(
+            clean("Alright, thanks everyone. See you next time."),
+            Some("Alright, thanks everyone.".into())
+        );
+        assert_eq!(
             tidy(
                 "[00:01] Me: Hello. See you next time!\n[00:07] Me: See you next time!\n\n[00:13] Them: Budget is approved.\nMicrophone: legacy line"
             ),
             "[00:01] Me: Hello.\n[00:13] Them: Budget is approved.\nMicrophone: legacy line"
+        );
+        // Only a time in the brackets marks a saved line. Anything else is left exactly as it is.
+        assert_eq!(
+            tidy("[Speaker] Sam: Thank you."),
+            "[Speaker] Sam: Thank you."
         );
     }
     #[test]

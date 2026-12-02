@@ -1079,7 +1079,8 @@ pub async fn meeting_repair_audio(app: AppHandle) -> Result<()> {
     {
         let id = app.config().identifier.clone();
         work(move || {
-            let cleared = clear_capture_entry(&id);
+            // An entry macOS already honours is never cleared.
+            let cleared = crate::native::screen_capture_granted() || clear_capture_entry(&id);
             crate::native::request_screen_capture();
             // macOS lists Vyrra a moment after the request. Open the pane once it is there.
             std::thread::sleep(Duration::from_millis(700));
@@ -1088,7 +1089,7 @@ pub async fn meeting_repair_audio(app: AppHandle) -> Result<()> {
                 Ok(())
             } else {
                 Err(
-                    "Vyrra couldn’t clear its old entry. In System Settings, select Vyrra Desktop under Screen & System Audio Recording, remove it with −, then add it again with +.",
+                    "Vyrra couldn’t clear its old entry. In System Settings, select Vyrra Desktop under Screen & System Audio Recording and remove it with −. Add it again with +, turn it on, then quit and reopen Vyrra.",
                 )
             }
         })
@@ -1098,6 +1099,52 @@ pub async fn meeting_repair_audio(app: AppHandle) -> Result<()> {
     {
         let _ = app;
         Err("Open your system privacy settings to allow audio capture.")
+    }
+}
+/// Whether system audio can be recorded, for the notices shown before and during notes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub enum AudioAccess {
+    /// This platform has no such permission.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    Unsupported,
+    NotGranted,
+    /// macOS reports access, but this copy was without it earlier in this launch. A running app
+    /// gets the access when it is reopened.
+    Restart,
+    Granted,
+}
+/// Set once this launch has found macOS without system-audio access. Cleared when a capture starts.
+#[cfg(target_os = "macos")]
+static WITHOUT_ACCESS: AtomicBool = AtomicBool::new(false);
+/// Records what macOS did with a system-audio capture: let it start, or refused it.
+#[cfg(target_os = "macos")]
+fn system_audio_answered(started: bool) {
+    WITHOUT_ACCESS.store(!started, Ordering::Relaxed);
+}
+/// `granted` is what macOS reports now. `without` remembers a launch that has been without access,
+/// because access granted since then doesn't reach a running app.
+#[cfg(any(test, target_os = "macos"))]
+fn audio_access(granted: bool, without: &AtomicBool) -> AudioAccess {
+    if !granted {
+        without.store(true, Ordering::Relaxed);
+        AudioAccess::NotGranted
+    } else if without.load(Ordering::Relaxed) {
+        AudioAccess::Restart
+    } else {
+        AudioAccess::Granted
+    }
+}
+#[tauri::command]
+pub fn meeting_audio_access() -> AudioAccess {
+    #[cfg(target_os = "macos")]
+    {
+        audio_access(crate::native::screen_capture_granted(), &WITHOUT_ACCESS)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        AudioAccess::Unsupported
     }
 }
 /// Removes this app's Screen & System Audio Recording entry so macOS will take a fresh request.
@@ -1149,6 +1196,22 @@ fn clear_capture_entry(id: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn access_granted_after_a_launch_went_without_it_needs_a_restart() {
+        let without = AtomicBool::new(false);
+        assert_eq!(audio_access(true, &without), AudioAccess::Granted);
+        assert_eq!(audio_access(false, &without), AudioAccess::NotGranted);
+        // The switch was turned on while Vyrra kept running.
+        assert_eq!(audio_access(true, &without), AudioAccess::Restart);
+        assert_eq!(audio_access(true, &without), AudioAccess::Restart);
+        // A capture that starts proves the access works, as `system_audio_answered(true)` records.
+        without.store(false, Ordering::Relaxed);
+        assert_eq!(audio_access(true, &without), AudioAccess::Granted);
+        assert_eq!(
+            serde_json::to_string(&AudioAccess::NotGranted).unwrap(),
+            "\"not_granted\""
+        );
+    }
     #[cfg(target_os = "macos")]
     #[test]
     fn a_development_run_leaves_the_installed_copys_entry_alone() {

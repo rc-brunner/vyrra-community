@@ -34,6 +34,7 @@ import {
   pauseNotes,
   phaseName,
   stopNotes,
+  systemAudioAdvice,
   transcriptTurns,
   updateNote,
   useLiveNotes,
@@ -54,22 +55,25 @@ const when = (ms: number) =>
   });
 
 /**
- * A capture warning, with the way out when macOS is the cause. The repair clears Vyrra’s entry in
- * System Settings, so it is offered only while macOS reports no access. When macOS reports access
- * but these notes were refused, Vyrra has been running since before the switch was turned on.
+ * A capture warning, with the way out when the call’s audio is missing. `micOnly` is set while
+ * these notes record the microphone alone, because a later warning can replace the one that says so.
  */
-function Warning({ text, live }: { text: string; live: boolean }) {
+function Warning({ text, live, micOnly }: { text: string; live: boolean; micOnly: boolean }) {
   const pane = warningPane(text);
-  const access = useSystemAudioAccess();
+  const advice = systemAudioAdvice(useSystemAudioAccess(), micOnly || pane === "screen", live);
   return (
     <InlineNotice tone="warning" title="Heads up">
       <p>{text}</p>
-      {pane === "screen" && access === "not_granted" && <SystemAudioFix live={live} />}
-      {pane === "screen" && access === "granted" && (
+      {advice === "repair" && <SystemAudioFix live={live} />}
+      {advice === "restart" && (
         <p className="mt-2 text-ink">
-          {live
-            ? "System audio is switched on now, but Vyrra has to restart to use it. Quit and reopen Vyrra, then start new notes to include everyone."
-            : "System audio is switched on now, so new notes will include everyone."}
+          System audio is switched on now, but Vyrra has to restart to use it. Quit and reopen Vyrra, then start new
+          notes to include everyone.
+        </p>
+      )}
+      {advice === "fixed" && (
+        <p className="mt-2 text-ink">
+          Since then, system audio has been switched on, so new notes will include everyone.
         </p>
       )}
       {pane === "microphone" && (
@@ -146,11 +150,10 @@ function Transcript({ plan, live }: { plan: MeetingPlan; live: boolean }) {
   const scroller = useRef<HTMLDivElement>(null);
   // Follow new words only while the reader is at the bottom, so scrolling back to read isn't interrupted.
   const following = useRef(true);
-  const count = turns.reduce((n, turn) => n + turn.lines.length, 0);
   useEffect(() => {
     const el = scroller.current;
     if (live && el && following.current) el.scrollTop = el.scrollHeight;
-  }, [count, live]);
+  }, [plan.transcript, live]);
   if (!turns.length)
     return (
       <p className="p-4 text-sm leading-6 text-ink-soft">
@@ -527,7 +530,7 @@ export function MeetingNote({
               <QuietIcon icon={X} label="Keep notes" onClick={() => setConfirmDelete(false)} />
             </div>
           )}
-          {warning && <Warning text={warning} live={Boolean(rec)} />}
+          {warning && <Warning text={warning} live={Boolean(rec)} micOnly={Boolean(rec?.micOnly)} />}
           {notice && (
             <p role="status" className="text-sm text-ink-soft">
               {notice}
