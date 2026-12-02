@@ -37,7 +37,10 @@ pub fn sources() -> Vec<(&'static str, &'static str)> {
 struct RemoteAudio(std::ptr::NonNull<std::ffi::c_void>);
 #[cfg(target_os = "macos")]
 unsafe extern "C" {
-    fn vyrra_meeting_audio_open(id: *const std::ffi::c_char) -> *mut std::ffi::c_void;
+    fn vyrra_meeting_audio_open(
+        id: *const std::ffi::c_char,
+        refused: *mut bool,
+    ) -> *mut std::ffi::c_void;
     fn vyrra_meeting_audio_read(
         handle: *mut std::ffi::c_void,
         dest: *mut f32,
@@ -45,17 +48,32 @@ unsafe extern "C" {
     ) -> i32;
     fn vyrra_meeting_audio_close(handle: *mut std::ffi::c_void);
 }
+/// Shown when macOS turns the capture down. macOS keeps this permission against the signature of
+/// the copy that first asked for it, so a copy signed differently is refused without a prompt
+/// while its switch still shows on. The note view matches the setting's name to offer the repair.
+#[cfg(target_os = "macos")]
+const AUDIO_REFUSED: &str = "Vyrra can only hear your microphone, so the other people on this call are missing from these notes. macOS isn’t letting Vyrra record your Mac’s audio, even if Screen & System Audio Recording looks switched on.";
+/// Why only the microphone is being recorded.
+#[cfg(target_os = "macos")]
+fn capture_warning(source: &str, refused: bool) -> &'static str {
+    if refused {
+        AUDIO_REFUSED
+    } else if source == SYSTEM {
+        "Vyrra can only hear your microphone, so the other people on this call are missing from these notes. Your Mac’s audio couldn’t be recorded this time. Stop these notes and start new ones to try again."
+    } else {
+        "Vyrra can only hear your microphone, not the meeting app. Open the meeting app first, then start new notes."
+    }
+}
 #[cfg(target_os = "macos")]
 impl RemoteAudio {
     fn open(source: &str) -> Result<Self> {
         let id = std::ffi::CString::new(source).map_err(|_| "Unknown meeting audio source.")?;
+        let mut refused = false;
         // Swift retains the stream until Drop on this same worker.
-        let handle = unsafe { vyrra_meeting_audio_open(id.as_ptr()) };
-        std::ptr::NonNull::new(handle).map(Self).ok_or(if source == SYSTEM {
-            "Only your microphone is in these notes. To include everyone else, allow Vyrra Desktop in System Settings → Privacy & Security → Screen & System Audio Recording, then start new notes."
-        } else {
-            "Only your microphone is in these notes. Open the meeting app and allow Vyrra Desktop under Screen & System Audio Recording."
-        })
+        let handle = unsafe { vyrra_meeting_audio_open(id.as_ptr(), &mut refused) };
+        std::ptr::NonNull::new(handle)
+            .map(Self)
+            .ok_or_else(|| capture_warning(source, refused))
     }
     fn drain(&self) -> Result<Vec<f32>> {
         let mut samples = vec![0.0; 16000 * 120];
@@ -179,7 +197,7 @@ impl Track {
         let pcm = std::mem::replace(&mut self.pcm, rest);
         let start = self.start;
         self.start += pcm.len();
-        transcript::has_sound(&pcm).then_some(Chunk {
+        transcript::has_speech(&pcm).then_some(Chunk {
             who: self.who,
             start,
             pcm,
@@ -272,9 +290,11 @@ pub fn run(app: &AppHandle, state: &Meetings, plan: &Plan) -> Result<()> {
         p.error = warning.clone();
         Ok(())
     })?;
+    let mic_only = remote.is_none();
     state.update_live(|l| {
         l.phase = "taking_notes".into();
         l.warning = warning.clone();
+        l.mic_only = mic_only;
     });
     let (send, chunks) = mpsc::channel();
     let worker = {
@@ -339,7 +359,10 @@ pub fn run(app: &AppHandle, state: &Meetings, plan: &Plan) -> Result<()> {
             Some(Ok(samples)) => samples,
             Some(Err(error)) => {
                 remote = None;
-                state.update_live(|l| l.warning = Some(error.into()));
+                state.update_live(|l| {
+                    l.warning = Some(error.into());
+                    l.mic_only = true;
+                });
                 Vec::new()
             }
             None => Vec::new(),
@@ -416,5 +439,26 @@ impl Meetings {
         if let Some(live) = self.live.lock().unwrap_or_else(|p| p.into_inner()).as_mut() {
             f(live);
         }
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_a_refusal_by_macos_points_to_the_privacy_setting() {
+        // The note view offers the repair when a warning names the setting, so no other warning may.
+        let setting = "Screen & System Audio Recording";
+        for source in [SYSTEM, "us.zoom.xos"] {
+            assert!(capture_warning(source, true).contains(setting));
+            assert!(!capture_warning(source, false).contains(setting));
+            assert!(
+                capture_warning(source, false).starts_with("Vyrra can only hear your microphone")
+            );
+        }
+        assert_ne!(
+            capture_warning(SYSTEM, false),
+            capture_warning("us.zoom.xos", false)
+        );
     }
 }

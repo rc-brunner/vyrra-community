@@ -12,8 +12,12 @@ if (!rootElement) {
   throw new Error("Application root is missing");
 }
 
+const hash = window.location.hash;
+// The floating pills are smaller than the app's minimum page width; let them fit their windows.
+if (hash === "#/recording-indicator" || hash === "#/meeting-indicator") document.documentElement.dataset.surface = "pill";
+
 createRoot(rootElement).render(
   <StrictMode>
-    {window.location.hash === "#/recording-indicator" ? <RecordingIndicator /> : window.location.hash === "#/meeting-indicator" ? <MeetingIndicator /> : <App />}
+    {hash === "#/recording-indicator" ? <RecordingIndicator /> : hash === "#/meeting-indicator" ? <MeetingIndicator /> : <App />}
   </StrictMode>,
 );

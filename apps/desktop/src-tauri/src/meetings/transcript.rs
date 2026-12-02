@@ -23,6 +23,39 @@ pub fn peak(pcm: &[f32]) -> f32 {
     pcm.iter().fold(0.0_f32, |m, s| m.max(s.abs())).min(1.0)
 }
 
+/// Frames in a row that count as sustained sound (100 ms). Clicks and key taps are shorter.
+const RUN: usize = 5;
+/// Sustained sound a chunk needs before it is decoded (300 ms).
+const VOICED: usize = 15;
+
+/// Whether a chunk holds sustained sound well above its own noise floor. Room noise, typing and
+/// clicks fail this test, so Whisper never sees them and can't invent phrases such as
+/// "See you next time!" from them.
+pub fn has_speech(pcm: &[f32]) -> bool {
+    let frames: Vec<f32> = pcm.chunks(FRAME).map(energy).collect();
+    if frames.len() < RUN {
+        return false;
+    }
+    let mut sorted = frames.clone();
+    sorted.sort_by(f32::total_cmp);
+    // The quietest tenth of a chunk is its noise floor: the gaps between words, or the room.
+    let gate = (sorted[sorted.len() / 10] * 3.0).max(SPEECH);
+    let (mut voiced, mut run) = (0, 0);
+    for e in frames {
+        if e > gate {
+            run += 1;
+            voiced += match run {
+                r if r < RUN => 0,
+                r if r == RUN => RUN,
+                _ => 1,
+            };
+        } else {
+            run = 0;
+        }
+    }
+    voiced >= VOICED
+}
+
 /// Where the next chunk should end. Prefers the quietest 300 ms after [`MIN_CHUNK`] when it is
 /// a real pause, and always cuts by [`MAX_CHUNK`]. `None` means keep listening.
 pub fn split_point(pcm: &[f32]) -> Option<usize> {
@@ -114,7 +147,113 @@ pub fn clean(text: &str) -> Option<String> {
         }
     }
     let out = out.split_whitespace().collect::<Vec<_>>().join(" ");
-    out.chars().any(char::is_alphanumeric).then_some(out)
+    without_filler(&out)
+}
+
+/// Sentences Whisper writes over silence or noise, compared by [`comparable`].
+const FILLER: [&str; 12] = [
+    "see you next time",
+    "ill see you next time",
+    "see you in the next video",
+    "ill see you in the next video",
+    "thank you for watching",
+    "thanks for watching",
+    "thank you so much for watching",
+    "thank you very much for watching",
+    "please subscribe",
+    "like and subscribe",
+    "please like and subscribe",
+    "subscribe to my channel",
+];
+/// Short replies that are filler only when they are everything a chunk says.
+const FILLER_ALONE: [&str; 6] = [
+    "you",
+    "thank you",
+    "thank you very much",
+    "thanks",
+    "bye",
+    "bye bye",
+];
+
+/// Lower-case words without punctuation, so "I’ll see you next time!" reads "ill see you next time".
+fn comparable(text: &str) -> String {
+    text.split_whitespace()
+        .map(|w| {
+            w.chars()
+                .filter(|c| c.is_alphanumeric())
+                .collect::<String>()
+                .to_lowercase()
+        })
+        .filter(|w| !w.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Splits after `.`, `!`, `?` or `…` followed by a space, so "3.5" stays whole.
+fn sentences(text: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    let mut chars = text.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        if matches!(c, '.' | '!' | '?' | '…')
+            && chars.peek().is_none_or(|&(_, n)| n.is_whitespace())
+        {
+            let end = i + c.len_utf8();
+            let sentence = text[start..end].trim();
+            if !sentence.is_empty() {
+                out.push(sentence);
+            }
+            start = end;
+        }
+    }
+    let rest = text[start..].trim();
+    if !rest.is_empty() {
+        out.push(rest);
+    }
+    out
+}
+
+/// Drops sentences Whisper invents over silence, and repeats of a sentence it loops on.
+/// `None` when nothing real is left.
+fn without_filler(text: &str) -> Option<String> {
+    let mut kept: Vec<&str> = Vec::new();
+    let mut last = String::new();
+    for sentence in sentences(text) {
+        let key = comparable(sentence);
+        if key.is_empty() || FILLER.contains(&key.as_str()) || key == last {
+            continue;
+        }
+        last = key;
+        kept.push(sentence);
+    }
+    let out = kept.join(" ");
+    let key = comparable(&out);
+    (!key.is_empty() && !FILLER_ALONE.contains(&key.as_str())).then_some(out)
+}
+
+/// A saved transcript without filler, for display and for the writing model. Notes saved before
+/// [`clean`] removed filler keep their original text on disk.
+pub fn tidy(transcript: &str) -> String {
+    transcript
+        .lines()
+        .filter_map(|line| {
+            let line = line.trim_end();
+            // "[mm:ss] Who: words": keep the prefix and filter the words.
+            let at = line
+                .strip_prefix('[')
+                .and_then(|rest| rest.split_once("] "))
+                .and_then(|(_, rest)| rest.split_once(": "))
+                .map(|(_, words)| line.len() - words.len());
+            match at {
+                Some(at) => {
+                    without_filler(&line[at..]).map(|words| format!("{}{words}", &line[..at]))
+                }
+                None if line.trim().is_empty() => None,
+                None => Some(line.to_owned()),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn words(text: &str) -> Vec<String> {
@@ -372,6 +511,76 @@ mod tests {
         assert_eq!(
             render(&lines),
             "[00:00] Them: We should ship the beta on Friday.\n[01:30] Me: we should ship the beta on Friday"
+        );
+    }
+    /// Deterministic noise in [-amp, amp].
+    fn noise(len: usize, amp: f32, mut seed: u32) -> Vec<f32> {
+        (0..len)
+            .map(|_| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (seed >> 8) as f32 / (1 << 24) as f32 * 2.0 * amp - amp
+            })
+            .collect()
+    }
+    /// Adds a 220 Hz voice-like tone to `pcm`.
+    fn voice(pcm: &mut [f32], from: usize, len: usize, amp: f32) {
+        for (i, s) in pcm[from..from + len].iter_mut().enumerate() {
+            *s += amp * (i as f32 * 220.0 * std::f32::consts::TAU / RATE as f32).sin();
+        }
+    }
+    #[test]
+    fn room_noise_and_clicks_are_not_speech() {
+        assert!(!has_speech(&vec![0.0; RATE * 2]));
+        // Steady room noise passes the old any-frame test but holds no speech.
+        let room = noise(RATE * 6, 0.01, 7);
+        assert!(has_sound(&room));
+        assert!(!has_speech(&room));
+        // Typing: 10 ms clicks every quarter second.
+        let mut typing = noise(RATE * 6, 0.001, 9);
+        for at in (0..typing.len() - 160).step_by(RATE / 4) {
+            typing[at..at + 160].iter_mut().for_each(|s| *s += 0.5);
+        }
+        assert!(!has_speech(&typing));
+    }
+    #[test]
+    fn sustained_voices_are_speech_even_when_quiet() {
+        let mut talk = noise(RATE * 6, 0.001, 11);
+        voice(&mut talk, RATE, RATE * 2 / 5, 0.1);
+        voice(&mut talk, RATE * 3, RATE * 2 / 5, 0.1);
+        assert!(has_speech(&talk));
+        let mut quiet = vec![0.0; RATE * 6];
+        voice(&mut quiet, RATE * 2, RATE * 2 / 5, 0.005);
+        assert!(has_speech(&quiet));
+        // Continuous talking with no pause still counts.
+        let mut steady = noise(RATE * 6, 0.002, 13);
+        for at in (0..RATE * 6 - RATE / 5).step_by(RATE / 4) {
+            voice(&mut steady, at, RATE / 5, 0.08);
+        }
+        assert!(has_speech(&steady));
+    }
+    #[test]
+    fn invented_filler_is_dropped_and_real_words_kept() {
+        assert_eq!(clean("See you next time!"), None);
+        assert_eq!(clean(" Thank you. "), None);
+        assert_eq!(clean("I’ll see you next time."), None);
+        assert_eq!(
+            clean("We ship Friday. See you next time!"),
+            Some("We ship Friday.".into())
+        );
+        assert_eq!(
+            clean("The price is 3.5 million. Thanks for watching!"),
+            Some("The price is 3.5 million.".into())
+        );
+        assert_eq!(clean("Okay, thank you."), Some("Okay, thank you.".into()));
+        assert_eq!(
+            clean("I'm going to go. I'm going to go. I'm going to go."),
+            Some("I'm going to go.".into())
+        );
+        assert_eq!(
+            tidy(
+                "[00:01] Me: Hello. See you next time!\n[00:07] Me: See you next time!\n\n[00:13] Them: Budget is approved.\nMicrophone: legacy line"
+            ),
+            "[00:01] Me: Hello.\n[00:13] Them: Budget is approved.\nMicrophone: legacy line"
         );
     }
     #[test]

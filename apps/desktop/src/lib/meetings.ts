@@ -1,7 +1,7 @@
-import { useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import ICAL from "ical.js";
-import { isNativeDesktop } from "./native";
+import { getNativePermissionStatus, isNativeDesktop, type PermissionState } from "./native";
 export interface MeetingEvent {
   uid: string;
   title: string;
@@ -55,6 +55,8 @@ export interface LiveNotes {
   them: number;
   backlog: number;
   warning: string | null;
+  /** Only the microphone is being recorded: the call's audio could not be captured. */
+  micOnly: boolean;
 }
 export const meetings = () => invoke<MeetingView>("meeting_list");
 export const startNotes = (title?: string, event?: MeetingEvent) =>
@@ -71,6 +73,40 @@ export const upcomingMeetings = (prompt: boolean) =>
   invoke<MeetingEvent[]>("meeting_upcoming", { prompt });
 export const focusMeeting = (key: string | null) => invoke<void>("meeting_focus", { key });
 export const openMeetingLink = (url: string) => invoke<void>("meeting_open_link", { url });
+/** Has macOS ask again for system audio, then opens the setting. Clears a stale entry first. */
+export const repairSystemAudio = () => invoke<void>("meeting_repair_audio");
+export type PrivacyPane = "screen" | "microphone";
+export const openPrivacySettings = (pane: PrivacyPane) =>
+  invoke<void>("meeting_open_settings", { pane });
+/** The macOS privacy setting a capture warning is about, named in the warning itself. */
+export function warningPane(text: string): PrivacyPane | null {
+  if (text.includes("Screen & System Audio Recording")) return "screen";
+  if (text.includes("Microphone")) return "microphone";
+  return null;
+}
+/**
+ * Whether macOS lets Vyrra record the Mac’s audio, or null until it has answered. Checked again
+ * whenever the window comes back to the front, which is when the user returns from System Settings.
+ */
+export function useSystemAudioAccess() {
+  const [access, setAccess] = useState<PermissionState | null>(null);
+  useEffect(() => {
+    let mounted = true;
+    const check = () =>
+      void getNativePermissionStatus()
+        .then((p) => {
+          if (mounted) setAccess(p.screenCapture);
+        })
+        .catch(() => {});
+    check();
+    window.addEventListener("focus", check);
+    return () => {
+      mounted = false;
+      window.removeEventListener("focus", check);
+    };
+  }, []);
+  return access;
+}
 export const meetingAction = (key: string, action: "stop" | "delete" | "refresh") =>
   invoke<void>("meeting_action", { key, action });
 
@@ -127,16 +163,28 @@ export function duration(ms: number) {
   return minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
 }
 
+/** The short status of notes in progress, shared by the pill, the sidebar and the start card. */
+export function liveLabel(live: LiveNotes) {
+  if (live.phase === "opening") return "Starting…";
+  if (live.phase === "processing") return "Finishing…";
+  if (live.paused) return "Paused";
+  return live.micOnly ? "Mic only" : "Taking notes";
+}
+
 export interface TranscriptLine {
   time: string | null;
-  who: string;
   text: string;
+}
+/** Consecutive lines from one speaker. */
+export interface TranscriptTurn {
+  who: string;
   mine: boolean;
+  lines: TranscriptLine[];
 }
 const speakers: Record<string, string> = { Microphone: "Me", "Meeting audio": "Them" };
-/** Parses saved `[mm:ss] Me: text` lines and joins consecutive lines from the same speaker. */
-export function transcriptLines(text: string): TranscriptLine[] {
-  const out: TranscriptLine[] = [];
+/** Parses saved `[mm:ss] Me: text` lines into speaker turns. Each saved line stays its own paragraph. */
+export function transcriptTurns(text: string): TranscriptTurn[] {
+  const out: TranscriptTurn[] = [];
   for (const raw of text.split("\n")) {
     const line = raw.trim();
     if (!line) continue;
@@ -146,8 +194,8 @@ export function transcriptLines(text: string): TranscriptLine[] {
     const who = speakers[label] ?? label;
     const body = match?.[3] ?? line;
     const last = out.at(-1);
-    if (last && last.who === who) last.text += ` ${body}`;
-    else out.push({ time, who, text: body, mine: who === "Me" });
+    if (last && last.who === who) last.lines.push({ time, text: body });
+    else out.push({ who, mine: who === "Me", lines: [{ time, text: body }] });
   }
   return out;
 }

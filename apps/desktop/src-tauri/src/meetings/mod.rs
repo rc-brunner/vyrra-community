@@ -104,10 +104,12 @@ pub struct Live {
     them: f32,
     backlog: usize,
     warning: Option<String>,
+    /// Only the microphone is being recorded: the call's audio could not be captured.
+    mic_only: bool,
 }
-/// Transcript lines without timestamps, for the writing model.
+/// Transcript lines without timestamps or invented filler, for the writing model.
 pub(crate) fn plain_transcript(text: &str) -> String {
-    transcript::plain(text).join("\n")
+    transcript::plain(&transcript::tidy(text)).join("\n")
 }
 pub(crate) fn split_record(lines: &[&str], limit: usize) -> Vec<String> {
     transcript::pieces(lines, limit)
@@ -601,6 +603,7 @@ pub fn meeting_list(app: AppHandle, state: State<'_, Meetings>) -> Result<View> 
             .into_iter()
             .map(|mut plan| {
                 plan.identity = None;
+                plan.transcript = transcript::tidy(&plan.transcript);
                 plan
             })
             .collect(),
@@ -1003,7 +1006,8 @@ pub async fn meeting_ask(
         {
             return Err("There is nothing to ask about yet.");
         }
-        let context = transcript::context(&question, &p.mine, &p.notes, &p.transcript, 9_000);
+        let record = transcript::tidy(&p.transcript);
+        let context = transcript::context(&question, &p.mine, &p.notes, &record, 9_000);
         app.state::<crate::dictation::writing::Writing>()
             .meeting_answer(&question, &context)
     })
@@ -1065,9 +1069,92 @@ pub fn meeting_open_settings(pane: PrivacyPane) -> Result<()> {
     }
 }
 
+/// Asks macOS again for the access that system audio needs. macOS keeps this permission against
+/// the signature of the copy that first asked for it, so a copy signed differently is refused
+/// without a prompt while its switch still shows on, and switching it off and on changes nothing.
+/// Clearing Vyrra's own entry lets this copy ask afresh. The user then turns the new switch on.
+#[tauri::command]
+pub async fn meeting_repair_audio(app: AppHandle) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        let id = app.config().identifier.clone();
+        work(move || {
+            let cleared = clear_capture_entry(&id);
+            crate::native::request_screen_capture();
+            // macOS lists Vyrra a moment after the request. Open the pane once it is there.
+            std::thread::sleep(Duration::from_millis(700));
+            meeting_open_settings(PrivacyPane::Screen)?;
+            if cleared {
+                Ok(())
+            } else {
+                Err(
+                    "Vyrra couldn’t clear its old entry. In System Settings, select Vyrra Desktop under Screen & System Audio Recording, remove it with −, then add it again with +.",
+                )
+            }
+        })
+        .await
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = app;
+        Err("Open your system privacy settings to allow audio capture.")
+    }
+}
+/// Removes this app's Screen & System Audio Recording entry so macOS will take a fresh request.
+/// False when the entry may still be there. Nothing to remove counts as removed.
+#[cfg(target_os = "macos")]
+fn clear_capture_entry(id: &str) -> bool {
+    use std::{
+        process::{Command, Stdio},
+        time::Instant,
+    };
+    // Once per launch. A second press must not remove the entry macOS made after the first.
+    static CLEARED: AtomicBool = AtomicBool::new(false);
+    // macOS knows an unbundled development run as its terminal, so the entry under Vyrra's name
+    // belongs to an installed copy and is not this run's to remove.
+    let bundled = std::env::current_exe()
+        .is_ok_and(|exe| exe.to_string_lossy().contains(".app/Contents/MacOS/"));
+    if !bundled || CLEARED.load(Ordering::Relaxed) {
+        return true;
+    }
+    let Ok(mut reset) = Command::new("/usr/bin/tccutil")
+        .args(["reset", "ScreenCapture", id])
+        .env_clear()
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return false;
+    };
+    // It answers within a moment. One that hangs must not hold the button forever.
+    let until = Instant::now() + Duration::from_secs(5);
+    let cleared = loop {
+        match reset.try_wait() {
+            Ok(Some(status)) => break status.success(),
+            Ok(None) if Instant::now() < until => std::thread::sleep(Duration::from_millis(50)),
+            _ => {
+                let _ = reset.kill();
+                let _ = reset.wait();
+                break false;
+            }
+        }
+    };
+    if cleared {
+        CLEARED.store(true, Ordering::Relaxed);
+    }
+    cleared
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_development_run_leaves_the_installed_copys_entry_alone() {
+        // The test binary is not inside an app bundle, so nothing is run and nothing is cleared.
+        assert!(clear_capture_entry("com.example.not-installed"));
+    }
     #[test]
     fn only_supported_meeting_urls_can_be_launched_and_stale_calls_are_rejected() {
         for u in [

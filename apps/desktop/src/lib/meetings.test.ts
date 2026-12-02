@@ -1,5 +1,7 @@
+import {readFileSync} from "node:fs";
+import {resolve} from "node:path";
 import {describe,expect,it} from "vitest";
-import {calendarCalls,clock,duration,meetingLink,noteBlocks,noteText,noteTitle,transcriptLines,type MeetingPlan} from "./meetings";
+import {calendarCalls,clock,duration,liveLabel,meetingLink,noteBlocks,noteText,noteTitle,transcriptTurns,warningPane,type LiveNotes,type MeetingPlan} from "./meetings";
 const ics=(...props:string[])=>["BEGIN:VCALENDAR","VERSION:2.0","BEGIN:VEVENT","UID:studio-series","SUMMARY:Studio standup","URL:https://meet.google.com/aaa-bbbb-ccc",...props,"END:VEVENT","END:VCALENDAR"].join("\r\n");
 const now=Date.parse("2027-03-12T00:00Z");
 describe("meeting calendar import",()=>{
@@ -17,16 +19,36 @@ describe("meeting calendar import",()=>{
 });
 
 describe("meeting note text", () => {
-  it("reads saved transcripts, including older speaker labels, and joins consecutive lines", () => {
+  it("reads saved transcripts, including older speaker labels, into turns that keep every line", () => {
     expect(
-      transcriptLines("[00:01] Me: Hello there\n[00:04] Me: how are you\n\n[00:09] Them: Good, thanks\n[1:02:03] Meeting audio: Next item\nMicrophone: Time: 5pm"),
+      transcriptTurns("[00:01] Me: Hello there\n[00:04] Me: how are you\n\n[00:09] Them: Good, thanks\n[1:02:03] Meeting audio: Next item\nMicrophone: Time: 5pm"),
     ).toEqual([
-      { time: "00:01", who: "Me", text: "Hello there how are you", mine: true },
-      { time: "00:09", who: "Them", text: "Good, thanks Next item", mine: false },
-      { time: null, who: "Me", text: "Time: 5pm", mine: true },
+      { who: "Me", mine: true, lines: [{ time: "00:01", text: "Hello there" }, { time: "00:04", text: "how are you" }] },
+      { who: "Them", mine: false, lines: [{ time: "00:09", text: "Good, thanks" }, { time: "1:02:03", text: "Next item" }] },
+      { who: "Me", mine: true, lines: [{ time: null, text: "Time: 5pm" }] },
     ]);
   });
 
+  it("names the live state, including notes that only hear the microphone", () => {
+    const live: LiveNotes = { key: "k", title: "", phase: "taking_notes", elapsedMs: 0, paused: false, me: 0, them: 0, backlog: 0, warning: null, micOnly: false };
+    expect(liveLabel(live)).toBe("Taking notes");
+    expect(liveLabel({ ...live, micOnly: true })).toBe("Mic only");
+    expect(liveLabel({ ...live, micOnly: true, paused: true })).toBe("Paused");
+    expect(liveLabel({ ...live, phase: "processing" })).toBe("Finishing…");
+  });
+
+  it("offers the system-audio repair for the warning macOS causes, and for no other", () => {
+    // The sentences the capture code shows. Only the refusal by macOS names the privacy setting.
+    const capture = readFileSync(resolve(process.cwd(), "src-tauri/src/meetings/local.rs"), "utf8");
+    const refused = /const AUDIO_REFUSED: &str = "([^"]+)";/.exec(capture)?.[1] ?? "";
+    expect(refused).toContain("macOS isn’t letting Vyrra record your Mac’s audio");
+    expect(warningPane(refused)).toBe("screen");
+    const others = [...capture.matchAll(/^\s+"(Vyrra can only hear your microphone[^"]+)"$/gm)].map((m) => m[1] ?? "");
+    expect(others).toHaveLength(2);
+    for (const text of others) expect(warningPane(text)).toBeNull();
+    expect(warningPane("Meeting audio was interrupted.")).toBeNull();
+    expect(warningPane("Allow Vyrra Desktop under Privacy & Security → Microphone.")).toBe("microphone");
+  });
   it("reads a small Markdown subset for generated notes", () => {
     expect(noteBlocks("## **Summary**\nWe agreed.\n- Point\n  - Detail\n- [ ] Sam: send deck\n- [x] Done\n1. First")).toEqual([
       { kind: "heading", text: "Summary" },

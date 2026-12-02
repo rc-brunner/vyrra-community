@@ -4,7 +4,9 @@
 
 Press **Start notes** in the sidebar, or next to a meeting under **Coming up**. There is no bot to invite and nothing to schedule. Vyrra transcribes your microphone and your computer’s audio, so it works with Zoom, Google Meet, Teams, Slack or a call in any browser. Tell the people in the meeting that you are taking notes.
 
-The first time on macOS, the system asks for Microphone and Screen & System Audio Recording access. Vyrra uses only the audio. If one is declined, notes continue with the other, and the note links to the matching System Settings pane.
+The first time on macOS, the system asks for Microphone and Screen & System Audio Recording access. Vyrra uses only the audio. If one is declined, notes continue with the other, and the note says which one is missing.
+
+Without Screen & System Audio Recording, notes hold only your side of the call. **Meetings** says so before you start and offers **Turn on system audio**. It has macOS ask again, then you turn Vyrra Desktop on in System Settings and choose **Quit & Reopen**. macOS keeps this permission against the signature of the copy of an app that first asked for it. If the switch already looks on and Vyrra still hears only your microphone, the entry belongs to an earlier copy that was signed differently. The same button clears that entry first. To do it by hand, select Vyrra Desktop in the first list, **Screen & System Audio Recording**, remove it with **−**, then add it again with **+**.
 
 While notes run, the transcript fills in a few seconds behind the conversation. **Me** is your microphone and **Them** is everything else. Type your own notes in **My notes**, which saves as you type. A floating pill and the sidebar show the timer with pause and stop controls. Capture stops on its own after 20 minutes of silence.
 

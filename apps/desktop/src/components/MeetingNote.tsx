@@ -18,6 +18,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { Button, InlineNotice } from "./ui";
 import { QuietIcon } from "./QuietIcon";
 import { NoteText } from "./NoteText";
+import { SystemAudioFix } from "./SystemAudioFix";
 import { message } from "../lib/dictation";
 import { formatSize, writer as writerModel, writerStatus } from "../lib/models";
 import {
@@ -29,12 +30,15 @@ import {
   noteText,
   noteTitle,
   openMeetingLink,
+  openPrivacySettings,
   pauseNotes,
   phaseName,
   stopNotes,
-  transcriptLines,
+  transcriptTurns,
   updateNote,
   useLiveNotes,
+  useSystemAudioAccess,
+  warningPane,
   writeNotes,
   type MeetingPlan,
   type MeetingView,
@@ -49,22 +53,30 @@ const when = (ms: number) =>
     minute: "2-digit",
   });
 
-function settingsPane(text: string) {
-  if (/Screen & System Audio Recording/.test(text)) return "screen";
-  if (/Microphone/.test(text)) return "microphone";
-  return null;
-}
-
-function Warning({ text }: { text: string }) {
-  const pane = settingsPane(text);
+/**
+ * A capture warning, with the way out when macOS is the cause. The repair clears Vyrra’s entry in
+ * System Settings, so it is offered only while macOS reports no access. When macOS reports access
+ * but these notes were refused, Vyrra has been running since before the switch was turned on.
+ */
+function Warning({ text, live }: { text: string; live: boolean }) {
+  const pane = warningPane(text);
+  const access = useSystemAudioAccess();
   return (
     <InlineNotice tone="warning" title="Heads up">
       <p>{text}</p>
-      {pane && (
+      {pane === "screen" && access === "not_granted" && <SystemAudioFix live={live} />}
+      {pane === "screen" && access === "granted" && (
+        <p className="mt-2 text-ink">
+          {live
+            ? "System audio is switched on now, but Vyrra has to restart to use it. Quit and reopen Vyrra, then start new notes to include everyone."
+            : "System audio is switched on now, so new notes will include everyone."}
+        </p>
+      )}
+      {pane === "microphone" && (
         <button
           type="button"
           className="mt-2 text-sm font-semibold text-ink underline underline-offset-4"
-          onClick={() => void invoke("meeting_open_settings", { pane }).catch(() => {})}
+          onClick={() => void openPrivacySettings(pane).catch(() => {})}
         >
           Open System Settings
         </button>
@@ -99,7 +111,7 @@ function MyNotes({ plan, live }: { plan: MeetingPlan; live: boolean }) {
     [plan.key],
   );
   return (
-    <section aria-labelledby="my-notes" className="space-y-2">
+    <section aria-labelledby="my-notes" className="my-notes space-y-2" data-live={live}>
       <div className="flex items-center justify-between">
         <h2 id="my-notes" className="note-section-title">
           My notes
@@ -130,13 +142,16 @@ function MyNotes({ plan, live }: { plan: MeetingPlan; live: boolean }) {
 }
 
 function Transcript({ plan, live }: { plan: MeetingPlan; live: boolean }) {
-  const lines = transcriptLines(plan.transcript);
-  const end = useRef<HTMLDivElement>(null);
-  const count = lines.length;
+  const turns = transcriptTurns(plan.transcript);
+  const scroller = useRef<HTMLDivElement>(null);
+  // Follow new words only while the reader is at the bottom, so scrolling back to read isn't interrupted.
+  const following = useRef(true);
+  const count = turns.reduce((n, turn) => n + turn.lines.length, 0);
   useEffect(() => {
-    if (live) end.current?.scrollIntoView({ block: "end", behavior: "smooth" });
+    const el = scroller.current;
+    if (live && el && following.current) el.scrollTop = el.scrollHeight;
   }, [count, live]);
-  if (!lines.length)
+  if (!turns.length)
     return (
       <p className="p-4 text-sm leading-6 text-ink-soft">
         {live
@@ -147,17 +162,26 @@ function Transcript({ plan, live }: { plan: MeetingPlan; live: boolean }) {
       </p>
     );
   return (
-    <div className="transcript-scroll" aria-live={live ? "polite" : "off"}>
-      {lines.map((line, i) => (
-        <div key={i} className="transcript-line" data-mine={line.mine}>
-          <div className="transcript-meta">
-            <span>{line.who || "Speaker"}</span>
-            {line.time && <span className="tabular-nums">{line.time}</span>}
-          </div>
-          <p>{line.text}</p>
+    <div
+      ref={scroller}
+      className="transcript-scroll"
+      aria-live={live ? "polite" : "off"}
+      onScroll={(e) => {
+        const el = e.currentTarget;
+        following.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+      }}
+    >
+      {turns.map((turn, i) => (
+        <div key={i} className="transcript-turn" data-mine={turn.mine}>
+          <p className="transcript-who">{turn.who || "Speaker"}</p>
+          {turn.lines.map((line, j) => (
+            <p key={j} className="transcript-line">
+              <span className="transcript-time">{line.time ?? ""}</span>
+              <span>{line.text}</span>
+            </p>
+          ))}
         </div>
       ))}
-      <div ref={end} />
     </div>
   );
 }
@@ -387,7 +411,9 @@ export function MeetingNote({
         ? "Finishing transcript…"
         : rec.paused
           ? "Paused"
-          : "Taking notes"
+          : rec.micOnly
+            ? "Taking notes (mic only)"
+            : "Taking notes"
     : writing
       ? "Writing notes…"
       : final
@@ -455,57 +481,58 @@ export function MeetingNote({
           )}
         </div>
       </div>
-      <header className="space-y-1.5">
-        <input
-          aria-label="Meeting title"
-          className="note-title"
-          value={titleDraft ?? plan.title ?? ""}
-          placeholder={plan.event.title || "Meeting notes"}
-          maxLength={200}
-          onChange={(e) => setTitleDraft(e.target.value)}
-          onBlur={saveTitle}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") e.currentTarget.blur();
-            if (e.key === "Escape") {
-              setTitleDraft(null);
-              e.currentTarget.blur();
-            }
-          }}
-        />
-        <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-ink-soft">
-          {rec && <span className="notes-dot" data-paused={rec.paused} aria-hidden="true" />}
-          <span role="status">{status}</span>
-          {rec && <span className="font-mono tabular-nums text-ink">{clock(rec.elapsedMs)}</span>}
-          <span aria-hidden="true">·</span>
-          <span>{when(plan.startedMs || plan.event.startMs)}</span>
-        </p>
-      </header>
-      {confirmDelete && (
-        <div className="quiet-panel flex flex-wrap items-center gap-2 rounded-control border border-line bg-surface p-3">
-          <p className="flex-1 text-sm text-ink">Delete these notes and transcript from this Mac? This can’t be undone.</p>
-          <Button
-            variant="danger"
-            disabled={busy}
-            onClick={() =>
-              void act(async () => {
-                await meetingAction(plan.key, "delete");
-                window.location.hash = "/meetings";
-              })
-            }
-          >
-            Delete
-          </Button>
-          <QuietIcon icon={X} label="Keep notes" onClick={() => setConfirmDelete(false)} />
-        </div>
-      )}
-      {warning && <Warning text={warning} />}
-      {notice && (
-        <p role="status" className="text-sm text-ink-soft">
-          {notice}
-        </p>
-      )}
+      {/* The title and any warning sit in the notes column, so the transcript starts at the top and fits the window. */}
       <div className="note-grid">
-        <div className="min-w-0 space-y-5">
+        <div className="note-main min-w-0 space-y-5">
+          <header className="space-y-1.5">
+            <input
+              aria-label="Meeting title"
+              className="note-title"
+              value={titleDraft ?? plan.title ?? ""}
+              placeholder={plan.event.title || "Meeting notes"}
+              maxLength={200}
+              onChange={(e) => setTitleDraft(e.target.value)}
+              onBlur={saveTitle}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") e.currentTarget.blur();
+                if (e.key === "Escape") {
+                  setTitleDraft(null);
+                  e.currentTarget.blur();
+                }
+              }}
+            />
+            <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-ink-soft">
+              {rec && <span className="notes-dot" data-paused={rec.paused} data-warn={rec.micOnly} aria-hidden="true" />}
+              <span role="status">{status}</span>
+              {rec && <span className="font-mono tabular-nums text-ink">{clock(rec.elapsedMs)}</span>}
+              <span aria-hidden="true">·</span>
+              <span>{when(plan.startedMs || plan.event.startMs)}</span>
+            </p>
+          </header>
+          {confirmDelete && (
+            <div className="quiet-panel flex flex-wrap items-center gap-2 rounded-control border border-line bg-surface p-3">
+              <p className="flex-1 text-sm text-ink">Delete these notes and transcript from this Mac? This can’t be undone.</p>
+              <Button
+                variant="danger"
+                disabled={busy}
+                onClick={() =>
+                  void act(async () => {
+                    await meetingAction(plan.key, "delete");
+                    window.location.hash = "/meetings";
+                  })
+                }
+              >
+                Delete
+              </Button>
+              <QuietIcon icon={X} label="Keep notes" onClick={() => setConfirmDelete(false)} />
+            </div>
+          )}
+          {warning && <Warning text={warning} live={Boolean(rec)} />}
+          {notice && (
+            <p role="status" className="text-sm text-ink-soft">
+              {notice}
+            </p>
+          )}
           <AiNotes plan={plan} view={view} reload={reload} />
           <MyNotes plan={plan} live={Boolean(rec)} />
         </div>

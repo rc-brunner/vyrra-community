@@ -15,10 +15,11 @@ import {
   X,
 } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
-import { Button, EmptyState, PageHeader } from "../components/ui";
+import { Button, EmptyState, InlineNotice, PageHeader } from "../components/ui";
 import { QuietIcon } from "../components/QuietIcon";
 import { MeetingNote } from "../components/MeetingNote";
-import { getNativePermissionStatus, isNativeDesktop } from "../lib/native";
+import { SystemAudioFix } from "../components/SystemAudioFix";
+import { isNativeDesktop } from "../lib/native";
 import { installModel, message, panelSound, useDictation } from "../lib/dictation";
 import {
   calendarCalls,
@@ -26,6 +27,7 @@ import {
   duration,
   focusMeeting,
   isFinal,
+  liveLabel,
   meetings,
   noteTitle,
   openMeetingLink,
@@ -35,6 +37,7 @@ import {
   stopNotes,
   upcomingMeetings,
   useLiveNotes,
+  useSystemAudioAccess,
   type MeetingEvent,
   type MeetingMode,
   type MeetingPlan,
@@ -278,28 +281,16 @@ function StartCard({ view, onStarted }: { view: MeetingView | undefined; onStart
   const native = isNativeDesktop();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [firstRun, setFirstRun] = useState(false);
-  useEffect(() => {
-    if (!native) return;
-    let mounted = true;
-    void getNativePermissionStatus()
-      .then((p) => {
-        if (mounted) setFirstRun(p.screenCapture !== "granted");
-      })
-      .catch(() => {});
-    return () => {
-      mounted = false;
-    };
-  }, [native]);
+  const access = useSystemAudioAccess();
   if (live)
     return (
       <section className="start-card" aria-label="Notes in progress">
         <div className="flex min-w-0 flex-1 items-center gap-3">
-          <span className="notes-dot" data-paused={live.paused} aria-hidden="true" />
+          <span className="notes-dot" data-paused={live.paused} data-warn={live.micOnly} aria-hidden="true" />
           <div className="min-w-0">
             <p className="truncate text-base font-semibold text-ink">{live.title || "Meeting notes"}</p>
             <p className="text-sm text-ink-soft">
-              {live.paused ? "Paused" : "Taking notes"} · <span className="font-mono tabular-nums">{clock(live.elapsedMs)}</span>
+              {liveLabel(live)} · <span className="font-mono tabular-nums">{clock(live.elapsedMs)}</span>
             </p>
           </div>
         </div>
@@ -323,11 +314,6 @@ function StartCard({ view, onStarted }: { view: MeetingView | undefined; onStart
         <p className="text-sm leading-6 text-ink-soft">
           Vyrra transcribes your microphone and your Mac’s audio — Zoom, Meet, Teams, or anything else — then writes the notes when you’re done. Everything stays on this Mac.
         </p>
-        {firstRun && native && view?.ready && (
-          <p className="text-xs leading-5 text-ink-faint">
-            The first time, macOS asks you to allow the microphone and Screen &amp; System Audio Recording. Vyrra only uses the audio.
-          </p>
-        )}
       </div>
       <div className="shrink-0">
         {native && view && !view.ready ? (
@@ -353,6 +339,17 @@ function StartCard({ view, onStarted }: { view: MeetingView | undefined; onStart
           </Button>
         )}
       </div>
+      {/* Said before the first note rather than after it, when a call has already gone unheard. */}
+      {native && view?.ready && access === "not_granted" && (
+        <div className="basis-full">
+          <InlineNotice tone="warning" title="Vyrra can’t hear your Mac’s audio yet">
+            <p>
+              Notes would only include your microphone, not the other people on the call. Vyrra only uses the audio, never the screen.
+            </p>
+            <SystemAudioFix />
+          </InlineNotice>
+        </div>
+      )}
       {error && (
         <p role="alert" className="basis-full text-sm text-ink-soft">
           {error}
@@ -666,24 +663,18 @@ export function MeetingsPage() {
 export function MeetingIndicator() {
   const live = useLiveNotes();
   const level = live ? Math.max(live.me, live.them) : 0;
-  const label = !live
-    ? "Notes saved"
-    : live.phase === "opening"
-      ? "Starting…"
-      : live.phase === "processing"
-        ? "Finishing…"
-        : live.paused
-          ? "Paused"
-          : "Taking notes";
+  const label = live ? liveLabel(live) : "Notes saved";
+  const micOnly = Boolean(live?.micOnly);
   return (
     <main className="meeting-pill">
       <button
         type="button"
         className="meeting-pill-open"
-        aria-label="Open meeting notes"
+        aria-label={micOnly ? "Open meeting notes. Only your microphone is being recorded." : "Open meeting notes"}
+        title={micOnly ? "Vyrra can only hear your microphone. Open the note to fix it." : undefined}
         onClick={() => void focusMeeting(live?.key ?? null).catch(() => {})}
       >
-        <span className="notes-dot" data-paused={!live || live.paused} aria-hidden="true" />
+        <span className="notes-dot" data-paused={!live || live.paused} data-warn={micOnly} aria-hidden="true" />
         <span role="status" className="min-w-0 truncate text-sm font-semibold">
           {label}
         </span>

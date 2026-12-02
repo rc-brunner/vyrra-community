@@ -1,3 +1,4 @@
+import CoreGraphics
 import CoreMedia
 import Foundation
 import ScreenCaptureKit
@@ -8,6 +9,7 @@ private final class MeetingAudio: NSObject, SCStreamOutput, SCStreamDelegate {
     let lock = NSLock()
     var stream: SCStream?
     var failed = false
+    var refused = false
     var pcm: [Float] = []
     var phase = 0.0
     var sum = 0.0
@@ -53,12 +55,22 @@ private final class MeetingAudio: NSObject, SCStreamOutput, SCStreamDelegate {
         }
     }
 }
+// Sets `refused` when macOS, rather than a missing display or application, turned the capture down.
+// A refusal can arrive with no prompt and with the switch in System Settings still on, because macOS
+// keeps the permission against the signature of the copy that first asked for it.
 @_cdecl("vyrra_meeting_audio_open")
-public func openAudio(_ bundle: UnsafePointer<CChar>) -> UnsafeMutableRawPointer? {
+public func openAudio(_ bundle: UnsafePointer<CChar>, _ refused: UnsafeMutablePointer<Bool>) -> UnsafeMutableRawPointer? {
     let id = String(cString: bundle), result = DispatchSemaphore(value: 0), audio = MeetingAudio()
-    Task { do { try await audio.start(id) } catch { audio.failed = true }; result.signal() }
+    Task {
+        do { try await audio.start(id) } catch {
+            audio.failed = true
+            audio.refused = (error as? SCStreamError)?.code == .userDeclined
+        }
+        result.signal()
+    }
     // The permission dialog belongs to the app. Keep this wait off the UI thread.
     result.wait()
+    refused.pointee = audio.failed && (audio.refused || !CGPreflightScreenCaptureAccess())
     return audio.failed ? nil : Unmanaged.passRetained(audio).toOpaque()
 }
 @_cdecl("vyrra_meeting_audio_read")
