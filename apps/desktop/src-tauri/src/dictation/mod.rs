@@ -95,6 +95,11 @@ impl Dictation {
     pub(crate) fn meeting_ready(&self) -> bool {
         self.lock().engine.is_some()
     }
+    /// Dictating, or installing a speech model: work an app restart would cut off.
+    pub(crate) fn busy(&self) -> bool {
+        let s = self.lock();
+        s.phase != Phase::Idle || s.model_job.is_some()
+    }
     pub(crate) fn meeting_decoder(&self) -> Result<MeetingDecoder> {
         let s = self.lock();
         let engine = s

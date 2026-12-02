@@ -19,6 +19,7 @@ import {
 } from "../lib/navigation";
 import { BrandMark } from "./BrandMark";
 import { StartNotes } from "./StartNotes";
+import { UpdateButton } from "./UpdateButton";
 
 const navigation = [
   {
@@ -156,6 +157,8 @@ export function AppShell({
         <nav aria-label="Primary" className="flex flex-1 flex-col gap-1">
           <NavigationItems route={route} />
         </nav>
+
+        <UpdateButton />
       </aside>
 
       <div className="md:pl-[13rem]">

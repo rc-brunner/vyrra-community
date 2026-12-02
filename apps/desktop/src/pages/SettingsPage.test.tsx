@@ -74,19 +74,21 @@ describe("release settings", () => {
     ).toHaveLength(23);
   });
 
-  it("exposes dictation preferences alongside shortcuts, appearance, and privacy", () => {
+  it("exposes dictation preferences alongside shortcuts, appearance, privacy, and updates", () => {
     render(<SettingsPage />);
 
     const navigation = screen.getByRole("navigation", {
       name: "Settings sections",
     });
-    expect(navigation.querySelectorAll("a")).toHaveLength(5);
+    expect(navigation.querySelectorAll("a")).toHaveLength(6);
     expect(screen.getByRole("link", { name: "Dictation" })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Shortcuts" }))
       .toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Appearance" }))
       .toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Privacy" }))
+      .toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Updates" }))
       .toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Features" }))
       .not.toBeInTheDocument();

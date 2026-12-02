@@ -3,6 +3,7 @@ mod meetings;
 mod native;
 mod runtime;
 mod shortcuts;
+mod updates;
 
 use native::{NativeActionState, native_permission_status, quick_clip, request_native_permission};
 use runtime::runtime_status;
@@ -17,6 +18,7 @@ pub fn run() {
 
     tauri::Builder::default()
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(native_state)
         .on_window_event(|window, event| {
             use tauri::Manager;
@@ -41,6 +43,7 @@ pub fn run() {
             shortcuts::initialize_native_shortcuts(app.handle(), &startup_state);
             dictation::setup(app.handle())?;
             meetings::setup(app.handle())?;
+            updates::setup(app.handle())?;
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -96,7 +99,13 @@ pub fn run() {
             dictation::dictation_entries,
             dictation::dictation_save,
             dictation::dictation_mark,
-            dictation::dictation_delete
+            dictation::dictation_delete,
+            updates::update_status,
+            updates::update_check,
+            updates::update_install,
+            updates::update_restart,
+            updates::update_set_auto,
+            updates::update_open_releases
         ])
         .run(tauri::generate_context!())
         .expect("Vyrra Desktop failed to start");

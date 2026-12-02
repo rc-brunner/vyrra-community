@@ -5,6 +5,7 @@ import {
   CalendarDays,
   Mic,
   Palette,
+  RefreshCw,
   Scissors,
   Shield,
   Sparkles,
@@ -15,6 +16,7 @@ import { DictationShortcutSettings } from "../components/DictationShortcutSettin
 import { MeetingProfile } from "../components/MeetingProfile";
 import { DictationPreferences } from "../components/DictationPreferences";
 import { ShortcutSettingsSection } from "../components/ShortcutSettingsSection";
+import { UpdateSettings } from "../components/UpdateSettings";
 import {
   Badge,
   Card,
@@ -38,7 +40,13 @@ import {
   type WaveformVariant,
 } from "../lib/waveform";
 
-type SettingsSection = "shortcuts" | "dictation" | "meetings" | "appearance" | "privacy";
+type SettingsSection =
+  | "shortcuts"
+  | "dictation"
+  | "meetings"
+  | "appearance"
+  | "privacy"
+  | "updates";
 
 const SETTINGS_SECTIONS = [
   {
@@ -63,6 +71,11 @@ const SETTINGS_SECTIONS = [
     id: "privacy",
     label: "Privacy",
     icon: Shield,
+  },
+  {
+    id: "updates",
+    label: "Updates",
+    icon: RefreshCw,
   },
 ] satisfies ReadonlyArray<{
   id: SettingsSection;
@@ -242,6 +255,7 @@ export function SettingsPage() {
         {section === "shortcuts" && <><ShortcutSettingsSection /><DictationShortcutSettings /></>}
         {section === "dictation" && <DictationPreferences />}
         {section === "meetings" && <MeetingProfile />}
+        {section === "updates" && <UpdateSettings />}
 
         {section === "appearance" && (
           <div className="space-y-9">

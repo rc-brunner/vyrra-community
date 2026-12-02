@@ -323,6 +323,10 @@ impl Writing {
             received: Default::default(),
         }
     }
+    /// Writing notes or installing the model: work an app restart would cut off.
+    pub(crate) fn active(&self) -> bool {
+        self.busy.load(Ordering::Acquire) || self.installing.load(Ordering::Acquire)
+    }
     pub(crate) fn installed(&self) -> bool {
         [&WEIGHTS, &TOKENS].iter().all(|a| {
             self.dir
