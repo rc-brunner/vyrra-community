@@ -2,7 +2,7 @@
 
 **Free, open-source dictation and AI meeting notes that run on your device.** Like Wispr Flow and Granola, without the subscription, the word cap or sending your audio to the cloud.
 
-**[Download for Mac](https://github.com/rc-brunner/vyrra-community/releases/download/macos-v0.2.0/Vyrra-macOS-Apple-Silicon.zip)** · [iPhone](https://apps.apple.com/app/id6793320385) · [Android](https://github.com/rc-brunner/vyrra-community/releases/download/android-v0.1.0-alpha01/Vyrra-Android.apk) · [Linux](https://github.com/rc-brunner/vyrra-community/releases/tag/linux-v0.1.1)
+**[Download for Mac](https://github.com/rc-brunner/vyrra-community/releases/download/macos-v0.2.0/Vyrra-macOS-Apple-Silicon.zip)** (Apple silicon) · [iPhone](https://apps.apple.com/app/id6793320385) · [Android](https://github.com/rc-brunner/vyrra-community/releases/download/android-v0.1.0-alpha01/Vyrra-Android.apk) · [Linux](https://github.com/rc-brunner/vyrra-community/releases/tag/linux-v0.1.1)
 
 - **Dictate into other apps.** On a Mac, hold a shortcut, speak, and Vyrra types the text at your cursor. Whisper runs on your Mac. When an app can’t take the text, the transcript is there to copy. On Linux, copy transcripts from the library. On iPhone and Android, Vyrra is a voice keyboard.
 - **Meeting notes without a bot.** On a Mac, press **Start notes** during a Zoom, Google Meet, Teams or Slack call, or a call in your browser. Vyrra transcribes you and the other people on the call, and your own notes sit next to the transcript. Press **Done** for a summary, decisions and action items from an optional on-device writing model, then ask questions about the meeting.
