@@ -489,6 +489,14 @@ pub fn setup(app: &AppHandle) -> std::result::Result<(), Box<dyn std::error::Err
     let state = Meetings::new(app.path().app_local_data_dir()?);
     let handle = app.clone();
     app.manage(state.clone());
+    #[cfg(target_os = "macos")]
+    {
+        let mark = state.dir.join("system-audio-refused");
+        ACCESS
+            .refused_before
+            .store(mark.exists(), Ordering::Relaxed);
+        let _ = REFUSED_MARK.set(mark);
+    }
     // Note whether this launch begins without system-audio access. Access granted later in the
     // launch then reads as needing Vyrra reopened, even when Meetings hasn't been opened yet.
     let _ = meeting_audio_access();
@@ -1113,10 +1121,11 @@ pub enum AudioAccess {
     /// This platform has no such permission.
     #[cfg_attr(target_os = "macos", allow(dead_code))]
     Unsupported,
-    /// macOS reports no access, or refused a capture while reporting it. The repair applies.
+    /// macOS reports no access, or went on refusing captures after Vyrra was reopened. The repair
+    /// applies.
     NotGranted,
-    /// macOS reports access, but this copy was without it earlier in this launch. A running app
-    /// gets the access when it is reopened.
+    /// macOS reports access that this copy can't use yet. It was without it earlier in this launch,
+    /// or macOS has just refused a capture. A running app gets the access when it is reopened.
     Restart,
     Granted,
 }
@@ -1127,29 +1136,44 @@ struct AccessEvidence {
     without: AtomicBool,
     /// How the latest system-audio capture went.
     capture: std::sync::atomic::AtomicU8,
+    /// An earlier launch already had a capture refused while macOS reported access, and none has
+    /// started since. Reopening Vyrra has been tried.
+    refused_before: AtomicBool,
 }
 #[cfg(any(test, target_os = "macos"))]
 impl AccessEvidence {
     const STARTED: u8 = 1;
-    const REFUSED: u8 = 2;
+    /// Started although macOS reported no access, so its report can't be trusted in this launch.
+    const PROVEN: u8 = 2;
+    const REFUSED: u8 = 3;
     const fn new() -> Self {
         Self {
             without: AtomicBool::new(false),
             capture: std::sync::atomic::AtomicU8::new(0),
+            refused_before: AtomicBool::new(false),
         }
     }
-    /// Records what macOS did with a system-audio capture: let it start, or refused it.
-    fn answered(&self, started: bool) {
+    /// Records what macOS did with a system-audio capture: let it start, or refused it. `granted`
+    /// is what macOS reported at that moment. True when it refused although it has reported access
+    /// ever since Vyrra opened, which is worth remembering for the next launch.
+    fn answered(&self, started: bool, granted: bool) -> bool {
+        let capture = match (started, granted) {
+            (true, true) => Self::STARTED,
+            (true, false) => Self::PROVEN,
+            (false, _) => Self::REFUSED,
+        };
+        // Stored first, so a reader never pairs the earlier outcome with the flags set below.
+        self.capture.store(capture, Ordering::Relaxed);
         if started {
             // The access has reached this copy, so the launch is no longer without it.
             self.without.store(false, Ordering::Relaxed);
+            self.refused_before.store(false, Ordering::Relaxed);
+            return false;
         }
-        let capture = if started {
-            Self::STARTED
-        } else {
-            Self::REFUSED
-        };
-        self.capture.store(capture, Ordering::Relaxed);
+        if !granted {
+            self.without.store(true, Ordering::Relaxed);
+        }
+        !self.without.load(Ordering::Relaxed)
     }
     /// `granted` is what macOS reports now.
     fn access(&self, granted: bool) -> AudioAccess {
@@ -1158,13 +1182,17 @@ impl AccessEvidence {
         }
         let without = self.without.load(Ordering::Relaxed);
         match self.capture.load(Ordering::Relaxed) {
-            // A capture that started is the proof, whatever macOS reports afterwards.
-            Self::STARTED => AudioAccess::Granted,
-            // Refused although macOS has reported access ever since Vyrra opened. Reopening Vyrra
-            // can't help, so the repair is offered.
-            Self::REFUSED if granted && !without => AudioAccess::NotGranted,
+            // A capture started while macOS reported no access, so the capture is the better witness.
+            Self::PROVEN => AudioAccess::Granted,
             _ if !granted => AudioAccess::NotGranted,
-            // Access granted during this launch doesn't reach a running app.
+            // Refused although macOS has reported access ever since Vyrra opened, and reopening
+            // Vyrra didn't cure it last time. The repair is offered.
+            Self::REFUSED if !without && self.refused_before.load(Ordering::Relaxed) => {
+                AudioAccess::NotGranted
+            }
+            // Access switched on during this launch doesn't reach a running app, and a first
+            // refusal while macOS reports access is treated the same way.
+            Self::REFUSED => AudioAccess::Restart,
             _ if without => AudioAccess::Restart,
             _ => AudioAccess::Granted,
         }
@@ -1172,9 +1200,20 @@ impl AccessEvidence {
 }
 #[cfg(target_os = "macos")]
 static ACCESS: AccessEvidence = AccessEvidence::new();
+/// Present while the last word on system audio is a refusal that came with macOS reporting access.
+#[cfg(target_os = "macos")]
+static REFUSED_MARK: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 #[cfg(target_os = "macos")]
 fn system_audio_answered(started: bool) {
-    ACCESS.answered(started);
+    let remember = ACCESS.answered(started, crate::native::screen_capture_granted());
+    let Some(mark) = REFUSED_MARK.get() else {
+        return;
+    };
+    if started {
+        let _ = std::fs::remove_file(mark);
+    } else if remember {
+        let _ = std::fs::write(mark, []);
+    }
 }
 #[tauri::command]
 pub fn meeting_audio_access() -> AudioAccess {
@@ -1242,10 +1281,10 @@ mod tests {
         assert_eq!(launch.access(false), AudioAccess::NotGranted);
         // The switch was turned on while Vyrra kept running.
         assert_eq!(launch.access(true), AudioAccess::Restart);
-        launch.answered(false);
+        assert!(!launch.answered(false, true));
         assert_eq!(launch.access(true), AudioAccess::Restart);
         // A capture that starts proves the access works.
-        launch.answered(true);
+        assert!(!launch.answered(true, true));
         assert_eq!(launch.access(true), AudioAccess::Granted);
         assert_eq!(
             serde_json::to_string(&AudioAccess::NotGranted).unwrap(),
@@ -1253,25 +1292,52 @@ mod tests {
         );
     }
     #[test]
-    fn a_refusal_while_macos_reports_access_is_not_cured_by_reopening() {
+    fn a_refusal_while_macos_reports_access_gets_the_repair_only_after_a_reopen_fails() {
+        // The switch may have been turned off and on in one visit to System Settings, so the
+        // first answer is to reopen Vyrra. The refusal is remembered for the next launch.
         let launch = AccessEvidence::new();
         assert_eq!(launch.access(true), AudioAccess::Granted);
-        launch.answered(false);
-        assert_eq!(launch.access(true), AudioAccess::NotGranted);
-        // The repair cleared the entry and the user turned the new switch on.
-        assert_eq!(launch.access(false), AudioAccess::NotGranted);
+        assert!(launch.answered(false, true));
         assert_eq!(launch.access(true), AudioAccess::Restart);
+
+        // Reopened, and refused again: reopening isn't the cure.
+        let reopened = AccessEvidence::new();
+        reopened.refused_before.store(true, Ordering::Relaxed);
+        assert_eq!(reopened.access(true), AudioAccess::Granted);
+        assert!(reopened.answered(false, true));
+        assert_eq!(reopened.access(true), AudioAccess::NotGranted);
+        // The repair cleared the entry and the user turned the new switch on.
+        assert_eq!(reopened.access(false), AudioAccess::NotGranted);
+        assert_eq!(reopened.access(true), AudioAccess::Restart);
+
+        // Reopened, and the capture starts: the earlier refusal is forgotten.
+        let cured = AccessEvidence::new();
+        cured.refused_before.store(true, Ordering::Relaxed);
+        assert!(!cured.answered(true, true));
+        assert_eq!(cured.access(true), AudioAccess::Granted);
+        assert!(cured.answered(false, true));
+        assert_eq!(cured.access(true), AudioAccess::Restart);
     }
     #[test]
-    fn a_capture_that_started_outranks_what_macos_reports() {
+    fn a_capture_that_started_without_reported_access_outranks_the_report() {
         let launch = AccessEvidence::new();
         assert_eq!(launch.access(false), AudioAccess::NotGranted);
-        launch.answered(true);
         // macOS can go on reporting what it did when Vyrra opened.
+        assert!(!launch.answered(true, false));
         assert_eq!(launch.access(false), AudioAccess::Granted);
         assert_eq!(launch.access(true), AudioAccess::Granted);
-        launch.answered(false);
+        assert!(!launch.answered(false, false));
         assert_eq!(launch.access(false), AudioAccess::NotGranted);
+    }
+    #[test]
+    fn access_withdrawn_after_a_capture_started_is_reported() {
+        let launch = AccessEvidence::new();
+        assert!(!launch.answered(true, true));
+        assert_eq!(launch.access(true), AudioAccess::Granted);
+        // The switch was turned off while Vyrra kept running.
+        assert_eq!(launch.access(false), AudioAccess::NotGranted);
+        // And on again, which a running app doesn't pick up.
+        assert_eq!(launch.access(true), AudioAccess::Restart);
     }
     #[cfg(target_os = "macos")]
     #[test]

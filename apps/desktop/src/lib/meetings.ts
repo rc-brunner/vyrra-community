@@ -85,9 +85,10 @@ export function warningPane(text: string): PrivacyPane | null {
   return null;
 }
 /**
- * Whether macOS lets Vyrra record the Mac’s audio. "not_granted" also covers a capture macOS
- * refused while reporting access. "restart" means macOS reports access but this copy has been
- * without it since it opened, and a running app gets the access when it is reopened.
+ * Whether macOS lets Vyrra record the Mac’s audio. "restart" means macOS reports access that this
+ * copy can’t use yet: it was without it earlier, or macOS has just refused a capture, and a running
+ * app gets the access when it is reopened. "not_granted" also covers captures that macOS went on
+ * refusing after Vyrra was reopened.
  */
 export type AudioAccess = "unsupported" | "not_granted" | "restart" | "granted";
 export const systemAudioAccess = (): Promise<AudioAccess> =>
