@@ -1,5 +1,7 @@
+import { useSyncExternalStore } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import ICAL from "ical.js";
+import { isNativeDesktop } from "./native";
 export interface MeetingEvent {
   uid: string;
   title: string;
@@ -19,6 +21,12 @@ export interface MeetingPlan {
   transcript: string;
   notes: string;
   error: string | null;
+  adhoc?: boolean;
+  title?: string;
+  mine?: string;
+  startedMs?: number;
+  durationMs?: number;
+  notesError?: string | null;
 }
 export interface ParticipantProfile {
   name: string;
@@ -31,8 +39,158 @@ export interface MeetingView {
   avatar: string;
   sources: [string, string][];
   plans: MeetingPlan[];
+  active?: string | null;
+  writing?: string[];
+  ready?: boolean;
+  writer?: boolean;
+}
+/** The capture in progress, shared by the sidebar, the note view and the floating pill. */
+export interface LiveNotes {
+  key: string;
+  title: string;
+  phase: string;
+  elapsedMs: number;
+  paused: boolean;
+  me: number;
+  them: number;
+  backlog: number;
+  warning: string | null;
 }
 export const meetings = () => invoke<MeetingView>("meeting_list");
+export const startNotes = (title?: string, event?: MeetingEvent) =>
+  invoke<string>("meeting_start", { title: title ?? null, event: event ?? null }).finally(refreshLive);
+export const pauseNotes = (paused: boolean) =>
+  invoke<void>("meeting_pause", { paused }).finally(refreshLive);
+export const stopNotes = () => invoke<void>("meeting_stop_active").finally(refreshLive);
+export const updateNote = (key: string, changes: { title?: string; mine?: string }) =>
+  invoke<void>("meeting_update", { key, title: changes.title ?? null, mine: changes.mine ?? null });
+export const writeNotes = (key: string) => invoke<void>("meeting_summarize", { key });
+export const askMeeting = (key: string, question: string) =>
+  invoke<string>("meeting_ask", { key, question });
+export const upcomingMeetings = (prompt: boolean) =>
+  invoke<MeetingEvent[]>("meeting_upcoming", { prompt });
+export const focusMeeting = (key: string | null) => invoke<void>("meeting_focus", { key });
+export const openMeetingLink = (url: string) => invoke<void>("meeting_open_link", { url });
+export const meetingAction = (key: string, action: "stop" | "delete" | "refresh") =>
+  invoke<void>("meeting_action", { key, action });
+
+let live: LiveNotes | null = null;
+let liveTimer: ReturnType<typeof setTimeout> | undefined;
+let liveGeneration = 0;
+const liveListeners = new Set<() => void>();
+async function refreshLive() {
+  if (!isNativeDesktop()) return;
+  try {
+    const next = await invoke<LiveNotes | null>("meeting_active");
+    if (JSON.stringify(next) === JSON.stringify(live)) return;
+    live = next;
+  } catch {
+    live = null;
+  }
+  for (const notify of liveListeners) notify();
+}
+async function pollLive(gate: number) {
+  await refreshLive();
+  if (liveListeners.size && gate === liveGeneration)
+    liveTimer = setTimeout(() => void pollLive(gate), live ? 500 : 1500);
+}
+function subscribeLive(notify: () => void) {
+  if (!isNativeDesktop()) return () => {};
+  liveListeners.add(notify);
+  if (liveListeners.size === 1) void pollLive(++liveGeneration);
+  return () => {
+    liveListeners.delete(notify);
+    if (!liveListeners.size) {
+      liveGeneration++;
+      clearTimeout(liveTimer);
+    }
+  };
+}
+/** Notes being taken right now, or null. */
+export function useLiveNotes() {
+  return useSyncExternalStore(subscribeLive, () => live);
+}
+
+export function noteTitle(plan: Pick<MeetingPlan, "title" | "event" | "adhoc">) {
+  return plan.title?.trim() || plan.event.title.trim() || (plan.adhoc ? "Meeting notes" : "Meeting");
+}
+export function clock(ms: number) {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  const two = (n: number) => String(n).padStart(2, "0");
+  return s >= 3600
+    ? `${Math.floor(s / 3600)}:${two(Math.floor(s / 60) % 60)}:${two(s % 60)}`
+    : `${two(Math.floor(s / 60))}:${two(s % 60)}`;
+}
+export function duration(ms: number) {
+  const minutes = Math.round(ms / 60000);
+  if (minutes < 1) return "under a minute";
+  return minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
+}
+
+export interface TranscriptLine {
+  time: string | null;
+  who: string;
+  text: string;
+  mine: boolean;
+}
+const speakers: Record<string, string> = { Microphone: "Me", "Meeting audio": "Them" };
+/** Parses saved `[mm:ss] Me: text` lines and joins consecutive lines from the same speaker. */
+export function transcriptLines(text: string): TranscriptLine[] {
+  const out: TranscriptLine[] = [];
+  for (const raw of text.split("\n")) {
+    const line = raw.trim();
+    if (!line) continue;
+    const match = /^(?:\[(\d{1,2}(?::\d{2}){1,2})\]\s+)?([^:]{1,40}):\s+(.*)$/.exec(line);
+    const time = match?.[1] ?? null;
+    const label = match?.[2] ?? "";
+    const who = speakers[label] ?? label;
+    const body = match?.[3] ?? line;
+    const last = out.at(-1);
+    if (last && last.who === who) last.text += ` ${body}`;
+    else out.push({ time, who, text: body, mine: who === "Me" });
+  }
+  return out;
+}
+
+export type NoteBlock =
+  | { kind: "heading"; text: string }
+  | { kind: "item"; text: string; checked: boolean | null; depth: number }
+  | { kind: "text"; text: string };
+/** A small Markdown subset for generated notes: headings, bullets, checkboxes and paragraphs. */
+export function noteBlocks(markdown: string): NoteBlock[] {
+  const blocks: NoteBlock[] = [];
+  for (const raw of markdown.split("\n")) {
+    if (!raw.trim()) continue;
+    const heading = /^\s*#{1,6}\s+(.*)$/.exec(raw);
+    const item = /^(\s*)(?:[-*•]|\d+[.)])\s+(?:\[([ xX])\]\s+)?(.*)$/.exec(raw);
+    if (heading) blocks.push({ kind: "heading", text: (heading[1] ?? "").replace(/\*\*/g, "").trim() });
+    else if (item)
+      blocks.push({
+        kind: "item",
+        text: (item[3] ?? "").trim(),
+        checked: item[2] === undefined ? null : item[2].toLowerCase() === "x",
+        depth: Math.min(2, Math.floor((item[1] ?? "").replace(/\t/g, "  ").length / 2)),
+      });
+    else blocks.push({ kind: "text", text: raw.trim() });
+  }
+  return blocks;
+}
+/** Plain text for copying or exporting a meeting. */
+export function noteText(plan: MeetingPlan, includeTranscript = false) {
+  const when = new Date(plan.startedMs || plan.event.startMs).toLocaleString(undefined, {
+    dateStyle: "medium",
+    timeStyle: "short",
+  });
+  return [
+    `# ${noteTitle(plan)}`,
+    when,
+    plan.notes.trim(),
+    plan.mine?.trim() ? `## My notes\n${plan.mine.trim()}` : "",
+    includeTranscript && plan.transcript.trim() ? `## Transcript\n${plan.transcript.trim()}` : "",
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+}
 export const isFinal = (phase: string) =>
   [
     "ended",
@@ -45,6 +203,8 @@ export const isFinal = (phase: string) =>
   ].includes(phase);
 const phaseNames: Record<string, string> = {
   scheduled: "Scheduled",
+  paused: "Paused",
+  processing: "Finishing transcript",
   staged: "Ready to join",
   scheduling: "Scheduling",
   opening: "Opening call",

@@ -2,9 +2,11 @@ pub mod calendar;
 mod local;
 mod participant;
 mod store;
+mod transcript;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::HashSet,
     path::PathBuf,
     sync::{
         Arc, Mutex,
@@ -72,6 +74,43 @@ pub struct Plan {
     generation: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     identity: Option<Profile>,
+    /// Started with one click rather than from a scheduled calendar occurrence.
+    #[serde(default)]
+    adhoc: bool,
+    /// A title the user typed or the writing model suggested. Empty uses the event title.
+    #[serde(default)]
+    title: String,
+    /// What the user typed during or after the meeting.
+    #[serde(default)]
+    mine: String,
+    #[serde(default)]
+    started_ms: i64,
+    /// Recorded time, excluding pauses.
+    #[serde(default)]
+    duration_ms: u64,
+    #[serde(default)]
+    notes_error: Option<String>,
+}
+/// State of the capture in progress, read by the main window and the floating pill.
+#[derive(Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Live {
+    key: String,
+    title: String,
+    phase: String,
+    elapsed_ms: u64,
+    paused: bool,
+    me: f32,
+    them: f32,
+    backlog: usize,
+    warning: Option<String>,
+}
+/// Transcript lines without timestamps, for the writing model.
+pub(crate) fn plain_transcript(text: &str) -> String {
+    transcript::plain(text).join("\n")
+}
+pub(crate) fn split_record(lines: &[&str], limit: usize) -> Vec<String> {
+    transcript::pieces(lines, limit)
 }
 fn terminal(p: &str) -> bool {
     matches!(
@@ -142,8 +181,21 @@ pub struct Meetings {
     dir: PathBuf,
     stop: Arc<AtomicBool>,
     quit: Arc<AtomicBool>,
+    paused: Arc<AtomicBool>,
     active: Arc<Mutex<Option<String>>>,
+    live: Arc<Mutex<Option<Live>>>,
+    writing: Arc<Mutex<HashSet<String>>>,
     network: Arc<Mutex<()>>,
+}
+/// Marks a meeting as having notes written until dropped.
+struct Writing(Arc<Mutex<HashSet<String>>>, String);
+impl Drop for Writing {
+    fn drop(&mut self) {
+        self.0
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&self.1);
+    }
 }
 impl Meetings {
     fn new(dir: PathBuf) -> Self {
@@ -151,7 +203,10 @@ impl Meetings {
             dir,
             stop: Default::default(),
             quit: Default::default(),
+            paused: Default::default(),
             active: Default::default(),
+            live: Default::default(),
+            writing: Default::default(),
             network: Default::default(),
         }
     }
@@ -222,21 +277,62 @@ impl Meetings {
             Ok(())
         })
     }
-    fn notes(&self, app: &AppHandle, key: &str) {
-        let Ok(db) = store::read(&self.dir) else {
-            return;
-        };
-        let Some(p) = db.plans.iter().find(|p| {
-            p.key == key && p.notes.is_empty() && !p.transcript.is_empty() && terminal(&p.phase)
-        }) else {
-            return;
-        };
-        let writer = app.state::<crate::dictation::writing::Writing>();
-        if let Ok(notes) = writer.meeting_notes(&p.transcript) {
-            let _ = self.change(key, |p| {
-                p.notes = notes;
+    /// Writes notes from the transcript and the user's own notes. Automatic runs (`force` false)
+    /// happen once after a meeting ends; a failure is recorded instead of retried.
+    fn notes(&self, app: &AppHandle, key: &str, force: bool) -> Result<()> {
+        let db = store::read(&self.dir)?;
+        let p = db
+            .plans
+            .iter()
+            .find(|p| p.key == key)
+            .ok_or("This meeting is unavailable.")?;
+        if !terminal(&p.phase) {
+            return if force {
+                Err("Finish the meeting before writing notes.")
+            } else {
                 Ok(())
-            });
+            };
+        }
+        if !force
+            && (!p.notes.is_empty() || p.notes_error.is_some() || p.transcript.trim().is_empty())
+        {
+            return Ok(());
+        }
+        if p.transcript.trim().is_empty() && p.mine.trim().is_empty() {
+            return Err("There is no transcript or note to work from yet.");
+        }
+        let _writing = {
+            let mut busy = self.writing.lock().unwrap_or_else(|p| p.into_inner());
+            if !busy.insert(key.to_owned()) {
+                return Ok(());
+            }
+            Writing(self.writing.clone(), key.to_owned())
+        };
+        let title = if p.title.is_empty() {
+            p.event.title.clone()
+        } else {
+            p.title.clone()
+        };
+        let suggest = p.adhoc && p.title.is_empty() && p.event.uid.starts_with("note:");
+        let writer = app.state::<crate::dictation::writing::Writing>();
+        match writer.meeting_summary(&title, &p.transcript, &p.mine, suggest) {
+            Ok((notes, suggested)) => self.change(key, |p| {
+                p.notes = notes;
+                p.notes_error = None;
+                if let Some(t) = suggested
+                    && p.title.is_empty()
+                {
+                    p.title = t;
+                }
+                Ok(())
+            }),
+            Err(error) => {
+                self.change(key, |p| {
+                    p.notes_error = Some(error.into());
+                    Ok(())
+                })?;
+                Err(error)
+            }
         }
     }
     fn reconcile(&self, plan: &Plan, current: Option<&Event>) -> Result<()> {
@@ -327,25 +423,66 @@ impl Meetings {
         {
             return;
         }
-        self.stop.store(false, Ordering::Release);
         *active = Some(key.clone());
         drop(active);
-        let (state, app, plan) = (self.clone(), app.clone(), p.clone());
+        self.capture(app, p.clone());
+    }
+    /// Runs one capture on its own thread. The caller has already claimed `active`.
+    fn capture(&self, app: &AppHandle, plan: Plan) {
+        self.stop.store(false, Ordering::Release);
+        self.paused.store(false, Ordering::Release);
+        *self.live.lock().unwrap_or_else(|p| p.into_inner()) = Some(Live {
+            key: plan.key.clone(),
+            title: if plan.title.is_empty() {
+                plan.event.title.clone()
+            } else {
+                plan.title.clone()
+            },
+            phase: "opening".into(),
+            ..Default::default()
+        });
+        let (state, app) = (self.clone(), app.clone());
         std::thread::spawn(move || {
-            let result = local::run(&app, &state, &plan.event, &plan.source, &plan.key);
+            let result = local::run(&app, &state, &plan);
             let _ = state.change(&plan.key, |p| {
                 p.phase = if result.is_ok() { "ended" } else { "failed" }.into();
-                p.error = result.err().map(Into::into);
+                if let Err(error) = result {
+                    p.error = Some(error.into());
+                }
                 Ok(())
             });
             if let Some(panel) = app.get_webview_window("meeting-indicator") {
                 let _ = panel.hide();
             }
+            *state.live.lock().unwrap_or_else(|p| p.into_inner()) = None;
             *state.active.lock().unwrap_or_else(|p| p.into_inner()) = None;
-            state.notes(&app, &plan.key);
+            let _ = state.notes(&app, &plan.key, false);
         });
     }
 }
+/// Captures that were running when Vyrra stopped are interrupted. macOS relaunches Vyrra when
+/// system audio is allowed during a capture, so notes cut off before anything was said, typed
+/// or written hold nothing and are dropped rather than listed.
+fn recover(db: &mut store::Store) {
+    for p in &mut db.plans {
+        if p.mode == Mode::Local
+            && matches!(
+                p.phase.as_str(),
+                "opening" | "taking_notes" | "paused" | "processing"
+            )
+        {
+            p.phase = "interrupted".into();
+        }
+    }
+    db.plans.retain(|p| {
+        !(p.adhoc
+            && p.phase == "interrupted"
+            && [&p.transcript, &p.mine, &p.notes, &p.title]
+                .iter()
+                .all(|s| s.trim().is_empty()))
+    });
+}
+
 pub fn setup(app: &AppHandle) -> std::result::Result<(), Box<dyn std::error::Error>> {
     let state = Meetings::new(app.path().app_local_data_dir()?);
     let handle = app.clone();
@@ -355,11 +492,7 @@ pub fn setup(app: &AppHandle) -> std::result::Result<(), Box<dyn std::error::Err
             return;
         };
         let _ = store::update(&state.dir, |db| {
-            for p in &mut db.plans {
-                if p.mode == Mode::Local && matches!(p.phase.as_str(), "opening" | "taking_notes") {
-                    p.phase = "interrupted".into();
-                }
-            }
+            recover(db);
             Ok(())
         });
         let network = state.clone();
@@ -398,7 +531,7 @@ pub fn setup(app: &AppHandle) -> std::result::Result<(), Box<dyn std::error::Err
                                 Ok(())
                             });
                         } else {
-                            network.notes(&network_app, &plan.key);
+                            let _ = network.notes(&network_app, &plan.key, false);
                         }
                     }
                 }
@@ -428,14 +561,38 @@ pub struct View {
     avatar: String,
     sources: Vec<(&'static str, &'static str)>,
     plans: Vec<Plan>,
+    /// The meeting being captured now.
+    active: Option<String>,
+    /// Meetings whose notes are being written now.
+    writing: Vec<String>,
+    /// A speech model is loaded, so notes can start.
+    ready: bool,
+    /// The optional writing model is installed.
+    writer: bool,
 }
 #[tauri::command]
-pub fn meeting_list(state: State<'_, Meetings>) -> Result<View> {
+pub fn meeting_list(app: AppHandle, state: State<'_, Meetings>) -> Result<View> {
     let db = store::read(&state.dir)?;
     let avatar = participant::avatar(&db.profile);
     let mut profile = db.profile;
     profile.image = profile.image.map(|_| "custom".into());
     Ok(View {
+        active: state
+            .active
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone(),
+        writing: state
+            .writing
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .cloned()
+            .collect(),
+        ready: app.state::<crate::dictation::Dictation>().meeting_ready(),
+        writer: app
+            .state::<crate::dictation::writing::Writing>()
+            .installed(),
         profile,
         avatar,
         sources: local::sources(),
@@ -536,7 +693,9 @@ pub async fn meeting_schedule(
     let state = state.inner().clone();
     if mode == Mode::Local {
         if local::sources().is_empty() {
-            return Err("Local meeting audio is unavailable on this platform. Choose the self-hosted participant.");
+            return Err(
+                "Local meeting audio is unavailable on this platform. Choose the self-hosted participant.",
+            );
         }
         if !app.state::<crate::dictation::Dictation>().meeting_ready() {
             return Err("Install a speech model in Models before scheduling local notes.");
@@ -560,6 +719,7 @@ pub async fn meeting_schedule(
                 source:profile.source.clone(), server:if mode==Mode::Participant {profile.server.clone()} else {String::new()},
                 identity:if mode==Mode::Participant {Some(profile.clone())} else {None},
                 remote:None, transcript:String::new(), notes:String::new(), error:None,
+                adhoc:false, title:String::new(), mine:String::new(), started_ms:0, duration_ms:0, notes_error:None,
             });
             Ok(())
         })?;
@@ -581,7 +741,7 @@ pub async fn meeting_action(
     work(move || {
         if action == "refresh" {
             state.sync(&key, true)?;
-            state.notes(&app, &key);
+            let _ = state.notes(&app, &key, false);
             return Ok(());
         }
         let _serial = state.network.lock().unwrap_or_else(|p| p.into_inner());
@@ -677,6 +837,234 @@ pub fn meeting_indicator_phase(state: State<'_, Meetings>) -> String {
     .unwrap_or_default()
 }
 
+fn clean_title(title: &str) -> Result<String> {
+    let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
+    if title.chars().count() > 200 || title.chars().any(char::is_control) {
+        return Err("Use a title under 200 characters.");
+    }
+    Ok(title)
+}
+/// Starts notes right away from the microphone and all system audio. When notes are already
+/// being taken, returns that meeting instead of starting another.
+#[tauri::command]
+pub async fn meeting_start(
+    state: State<'_, Meetings>,
+    app: AppHandle,
+    title: Option<String>,
+    event: Option<Event>,
+) -> Result<String> {
+    if local::sources().is_empty() {
+        return Err("Meeting notes need macOS or Windows on this computer.");
+    }
+    if !app.state::<crate::dictation::Dictation>().meeting_ready() {
+        return Err("Download a speech model to start notes.");
+    }
+    let title = clean_title(title.as_deref().unwrap_or(""))?;
+    if let Some(e) = &event
+        && (e.uid.is_empty()
+            || e.uid.len() > 1024
+            || e.title.chars().count() > 512
+            || !(e.url.is_empty() || valid_link(&e.url)))
+    {
+        return Err("This calendar event can’t be used for notes.");
+    }
+    let state = state.inner().clone();
+    work(move || {
+        let mut active = state.active.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(key) = active.as_ref() {
+            return Ok(key.clone());
+        }
+        let started = now();
+        let event = event.unwrap_or_else(|| Event {
+            uid: format!("note:{started}"),
+            title: String::new(),
+            url: String::new(),
+            start_ms: started,
+            end_ms: 0,
+        });
+        let key = format!(
+            "{:x}",
+            Sha256::digest(format!("note:{started}:{}", event.uid))
+        );
+        let plan = Plan {
+            key: key.clone(),
+            event,
+            mode: Mode::Local,
+            phase: "opening".into(),
+            source: local::SYSTEM.into(),
+            server: String::new(),
+            remote: None,
+            transcript: String::new(),
+            notes: String::new(),
+            error: None,
+            generation: 0,
+            identity: None,
+            adhoc: true,
+            title,
+            mine: String::new(),
+            started_ms: started,
+            duration_ms: 0,
+            notes_error: None,
+        };
+        store::update(&state.dir, |db| {
+            db.plans.insert(0, plan.clone());
+            Ok(())
+        })?;
+        *active = Some(key.clone());
+        drop(active);
+        state.capture(&app, plan);
+        Ok(key)
+    })
+    .await
+}
+#[tauri::command]
+pub fn meeting_pause(state: State<'_, Meetings>, paused: bool) -> Result<()> {
+    if state
+        .active
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .is_none()
+    {
+        return Err("No notes are being taken.");
+    }
+    state.paused.store(paused, Ordering::Release);
+    state.update_live(|l| l.paused = paused);
+    Ok(())
+}
+#[tauri::command]
+pub fn meeting_active(state: State<'_, Meetings>) -> Option<Live> {
+    state.live.lock().unwrap_or_else(|p| p.into_inner()).clone()
+}
+#[tauri::command]
+pub async fn meeting_update(
+    state: State<'_, Meetings>,
+    key: String,
+    title: Option<String>,
+    mine: Option<String>,
+) -> Result<()> {
+    let title = title.map(|t| clean_title(&t)).transpose()?;
+    if mine.as_ref().is_some_and(|m| m.len() > 200_000) {
+        return Err("These notes are too long to save.");
+    }
+    let state = state.inner().clone();
+    work(move || {
+        let renamed = title.clone();
+        state.change(&key, |p| {
+            if let Some(t) = title {
+                p.title = t;
+            }
+            if let Some(m) = mine {
+                p.mine = m;
+            }
+            Ok(())
+        })?;
+        if let Some(t) = renamed {
+            state.update_live(|l| {
+                if l.key == key {
+                    l.title = t;
+                }
+            });
+        }
+        Ok(())
+    })
+    .await
+}
+#[tauri::command]
+pub async fn meeting_summarize(
+    state: State<'_, Meetings>,
+    app: AppHandle,
+    key: String,
+) -> Result<()> {
+    let state = state.inner().clone();
+    work(move || state.notes(&app, &key, true)).await
+}
+#[tauri::command]
+pub async fn meeting_ask(
+    state: State<'_, Meetings>,
+    app: AppHandle,
+    key: String,
+    question: String,
+) -> Result<String> {
+    let question = question.trim().to_owned();
+    if question.is_empty() || question.chars().count() > 500 {
+        return Err("Ask a question under 500 characters.");
+    }
+    let state = state.inner().clone();
+    work(move || {
+        let db = store::read(&state.dir)?;
+        let p = db
+            .plans
+            .iter()
+            .find(|p| p.key == key)
+            .ok_or("This meeting is unavailable.")?;
+        if [&p.transcript, &p.mine, &p.notes]
+            .iter()
+            .all(|t| t.trim().is_empty())
+        {
+            return Err("There is nothing to ask about yet.");
+        }
+        let context = transcript::context(&question, &p.mine, &p.notes, &p.transcript, 9_000);
+        app.state::<crate::dictation::writing::Writing>()
+            .meeting_answer(&question, &context)
+    })
+    .await
+}
+/// Brings the main window forward, optionally on one meeting. Used by the floating notes pill.
+#[tauri::command]
+pub fn meeting_focus(app: AppHandle, key: Option<String>) -> Result<()> {
+    let window = app
+        .get_webview_window("main")
+        .ok_or("The main window is unavailable.")?;
+    let _ = window.unminimize();
+    let _ = window.show();
+    let _ = window.set_focus();
+    if let Some(key) = key {
+        if key.len() != 64 || !key.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err("Unknown meeting.");
+        }
+        window
+            .eval(format!("window.location.hash = '#/meetings/{key}'"))
+            .map_err(|_| "The meeting could not be opened.")?;
+    }
+    Ok(())
+}
+#[tauri::command]
+pub fn meeting_open_link(url: String) -> Result<()> {
+    if !valid_link(&url) {
+        return Err("Only Google Meet, Zoom and Teams links can be opened.");
+    }
+    open::that_detached(&url).map_err(|_| "The meeting link could not be opened.")
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PrivacyPane {
+    Screen,
+    Microphone,
+    Calendar,
+}
+/// Opens one fixed privacy pane so the user can allow what notes need.
+#[tauri::command]
+pub fn meeting_open_settings(pane: PrivacyPane) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        let anchor = match pane {
+            PrivacyPane::Screen => "Privacy_ScreenCapture",
+            PrivacyPane::Microphone => "Privacy_Microphone",
+            PrivacyPane::Calendar => "Privacy_Calendars",
+        };
+        open::that_detached(format!(
+            "x-apple.systempreferences:com.apple.preference.security?{anchor}"
+        ))
+        .map_err(|_| "System Settings could not be opened.")
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = pane;
+        Err("Open your system privacy settings to allow audio capture.")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -709,6 +1097,52 @@ mod tests {
         assert!(e.validate().is_ok());
         e.start_ms = now() - 1000;
         assert!(e.validate().is_err());
+    }
+    #[test]
+    fn older_meeting_files_load_and_titles_are_bounded() {
+        let old = r#"{"profile":{"name":"Vyrra Notes","image":null,"server":"","source":"com.apple.Safari"},
+            "plans":[{"key":"k","event":{"uid":"a","title":"Standup","url":"https://meet.google.com/aaa-bbbb-ccc","startMs":1,"endMs":2},
+            "mode":"local","phase":"ended","source":"com.apple.Safari","server":"","remote":null,"transcript":"Microphone: hi","notes":"","error":null}]}"#;
+        let db: store::Store = serde_json::from_str(old).unwrap();
+        let p = &db.plans[0];
+        assert!(!p.adhoc && p.title.is_empty() && p.mine.is_empty() && p.duration_ms == 0);
+        assert_eq!(
+            clean_title("Weekly\u{7}sync").unwrap_err(),
+            "Use a title under 200 characters."
+        );
+        assert_eq!(clean_title("  Weekly   sync ").unwrap(), "Weekly sync");
+        assert!(clean_title(&"x".repeat(201)).is_err());
+    }
+    #[test]
+    fn restart_interrupts_captures_and_drops_empty_notes() {
+        let plan = |key: &str, phase: &str, adhoc: bool, transcript: &str| {
+            format!(
+                r#"{{"key":"{key}","event":{{"uid":"note:1","title":"","url":"","startMs":1,"endMs":0}},"mode":"local","phase":"{phase}","source":"system","server":"","remote":null,"transcript":"{transcript}","notes":"","error":null,"adhoc":{adhoc}}}"#
+            )
+        };
+        let json = format!(
+            r#"{{"profile":{{"name":"Vyrra Notes","image":null,"server":"","source":"system"}},"plans":[{},{},{},{},{}]}}"#,
+            plan("empty", "taking_notes", true, ""),
+            plan("old", "interrupted", true, " "),
+            plan("spoken", "paused", true, "[00:01] Me: hi"),
+            plan("scheduled", "opening", false, ""),
+            plan("done", "ended", true, ""),
+        );
+        let mut db: store::Store = serde_json::from_str(&json).unwrap();
+        recover(&mut db);
+        let left: Vec<_> = db
+            .plans
+            .iter()
+            .map(|p| (p.key.as_str(), p.phase.as_str()))
+            .collect();
+        assert_eq!(
+            left,
+            [
+                ("spoken", "interrupted"),
+                ("scheduled", "interrupted"),
+                ("done", "ended")
+            ]
+        );
     }
     #[test]
     fn updates_survive_restart_and_an_unreadable_store_is_preserved() {

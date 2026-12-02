@@ -2,7 +2,8 @@ import CoreMedia
 import Foundation
 import ScreenCaptureKit
 
-// Capture audio from the chosen calling application. No screen output is registered.
+// Capture meeting audio. "system" captures every application's output except Vyrra's own;
+// any other value is the bundle identifier of one calling application. No screen output is registered.
 private final class MeetingAudio: NSObject, SCStreamOutput, SCStreamDelegate {
     let lock = NSLock()
     var stream: SCStream?
@@ -14,8 +15,14 @@ private final class MeetingAudio: NSObject, SCStreamOutput, SCStreamDelegate {
 
     func start(_ bundle: String) async throws {
         let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false)
-        guard let app = content.applications.first(where: { $0.bundleIdentifier == bundle }), let display = content.displays.first else { throw CocoaError(.fileNoSuchFile) }
-        let filter = SCContentFilter(display: display, including: [app], exceptingWindows: [])
+        guard let display = content.displays.first else { throw CocoaError(.fileNoSuchFile) }
+        let filter: SCContentFilter
+        if bundle == "system" {
+            filter = SCContentFilter(display: display, excludingApplications: [], exceptingWindows: [])
+        } else {
+            guard let app = content.applications.first(where: { $0.bundleIdentifier == bundle }) else { throw CocoaError(.fileNoSuchFile) }
+            filter = SCContentFilter(display: display, including: [app], exceptingWindows: [])
+        }
         let config = SCStreamConfiguration()
         config.width = 2; config.height = 2; config.minimumFrameInterval = CMTime(value: 1, timescale: 1)
         config.capturesAudio = true; config.excludesCurrentProcessAudio = true; config.sampleRate = 48_000; config.channelCount = 1
@@ -75,8 +82,7 @@ private struct CalendarCall: Encodable {
     let uid: String, title: String, url: String
     let startMs: Int64, endMs: Int64
 }
-@_cdecl("vyrra_calendar_calls")
-public func calendarCalls(_ prompt: Bool) -> UnsafeMutablePointer<CChar>? {
+private func calendarStore(_ prompt: Bool) -> EKEventStore? {
     let store = EKEventStore(), status = EKEventStore.authorizationStatus(for: .event)
     if status == .notDetermined && prompt {
         let done = DispatchSemaphore(value: 0)
@@ -86,22 +92,52 @@ public func calendarCalls(_ prompt: Bool) -> UnsafeMutablePointer<CChar>? {
     }
     if #available(macOS 14, *) { guard EKEventStore.authorizationStatus(for: .event) == .fullAccess else { return nil } }
     else { guard EKEventStore.authorizationStatus(for: .event) == .authorized else { return nil } }
+    return store
+}
+private func callLink(_ event: EKEvent, _ links: NSDataDetector) -> URL? {
+    let text = [event.url?.absoluteString, event.location, event.notes].compactMap { $0 }.joined(separator: "\n")
+    for result in links.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
+        guard let url = result.url, let host = url.host?.lowercased(), url.scheme == "https",
+              host == "meet.google.com" || host == "teams.microsoft.com" || host == "teams.cloud.microsoft" || host == "teams.live.com" || host == "zoom.us" || host.hasSuffix(".zoom.us") || host == "zoomgov.com" || host.hasSuffix(".zoomgov.com") else { continue }
+        return url
+    }
+    return nil
+}
+private func occurrenceKey(_ event: EKEvent) -> String {
+    let occurrence = event.hasRecurrenceRules || event.isDetached ? String(Int64((event.occurrenceDate ?? event.startDate).timeIntervalSince1970)) : "single"
+    return "apple:" + event.calendarItemIdentifier + "/" + occurrence
+}
+private func row(_ event: EKEvent, _ url: URL?) -> CalendarCall {
+    CalendarCall(uid: occurrenceKey(event), title: event.title ?? "Meeting", url: url?.absoluteString ?? "", startMs: Int64(event.startDate.timeIntervalSince1970*1000), endMs: Int64(event.endDate.timeIntervalSince1970*1000))
+}
+private func encoded(_ rows: [CalendarCall]) -> UnsafeMutablePointer<CChar>? {
+    guard let data = try? JSONEncoder().encode(rows), let json = String(data: data, encoding: .utf8) else { return nil }; return strdup(json)
+}
+// Accepted calls with a supported conference link, for scheduling and reconciliation.
+@_cdecl("vyrra_calendar_calls")
+public func calendarCalls(_ prompt: Bool) -> UnsafeMutablePointer<CChar>? {
+    guard let store = calendarStore(prompt), let links = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) else { return nil }
     let now = Date(), range = store.predicateForEvents(withStart: now.addingTimeInterval(-86400), end: now.addingTimeInterval(90*86400), calendars: nil)
-    guard let links = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) else { return nil }
     var rows = [CalendarCall]()
     for event in store.events(matching: range) where !event.isAllDay && event.status != .canceled && event.endDate > now {
         let guests = event.attendees ?? []
         guard guests.isEmpty || event.organizer?.isCurrentUser == true || guests.contains(where: { $0.isCurrentUser && $0.participantStatus == .accepted }) else { continue }
-        let text = [event.url?.absoluteString, event.location, event.notes].compactMap { $0 }.joined(separator: "\n")
-        for result in links.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
-            guard let url = result.url, let host = url.host?.lowercased(), url.scheme == "https",
-                  host == "meet.google.com" || host == "teams.microsoft.com" || host == "teams.cloud.microsoft" || host == "teams.live.com" || host == "zoom.us" || host.hasSuffix(".zoom.us") || host == "zoomgov.com" || host.hasSuffix(".zoomgov.com") else { continue }
-            let occurrence = event.hasRecurrenceRules || event.isDetached ? String(Int64((event.occurrenceDate ?? event.startDate).timeIntervalSince1970)) : "single"
-            let key = "apple:" + event.calendarItemIdentifier + "/" + occurrence
-            rows.append(CalendarCall(uid: key, title: event.title ?? "Meeting", url: url.absoluteString, startMs: Int64(event.startDate.timeIntervalSince1970*1000), endMs: Int64(event.endDate.timeIntervalSince1970*1000)))
-        }
+        if let url = callLink(event, links) { rows.append(row(event, url)) }
     }
-    guard let data = try? JSONEncoder().encode(rows), let json = String(data: data, encoding: .utf8) else { return nil }; return strdup(json)
+    return encoded(rows)
+}
+// Timed events in progress or starting within two days that the user has not declined. The link is optional.
+@_cdecl("vyrra_calendar_events")
+public func calendarEvents(_ prompt: Bool) -> UnsafeMutablePointer<CChar>? {
+    guard let store = calendarStore(prompt), let links = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) else { return nil }
+    let now = Date(), range = store.predicateForEvents(withStart: now.addingTimeInterval(-12*3600), end: now.addingTimeInterval(2*86400), calendars: nil)
+    var rows = [CalendarCall]()
+    for event in store.events(matching: range).sorted(by: { $0.startDate < $1.startDate }) where !event.isAllDay && event.status != .canceled && event.endDate > now {
+        if (event.attendees ?? []).contains(where: { $0.isCurrentUser && $0.participantStatus == .declined }) { continue }
+        rows.append(row(event, callLink(event, links)))
+        if rows.count >= 40 { break }
+    }
+    return encoded(rows)
 }
 @_cdecl("vyrra_calendar_free")
 public func freeCalendar(_ value: UnsafeMutablePointer<CChar>) { free(value) }
