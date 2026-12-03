@@ -163,6 +163,41 @@ export function Badge({
   );
 }
 
+export function Switch({
+  checked,
+  label,
+  disabled,
+  onChange,
+}: {
+  checked: boolean;
+  label: string;
+  disabled?: boolean;
+  onChange: (checked: boolean) => void;
+}) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={label}
+      disabled={disabled}
+      onClick={() => onChange(!checked)}
+      className={cn(
+        "relative h-7 w-12 shrink-0 rounded-full border transition-colors focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-focus disabled:opacity-60",
+        checked ? "border-accent bg-accent" : "border-line-strong bg-surface-strong",
+      )}
+    >
+      <span
+        aria-hidden="true"
+        className={cn(
+          "absolute top-1 size-[1.12rem] rounded-full bg-surface-raised shadow-sm transition-[left]",
+          checked ? "left-[1.55rem]" : "left-1",
+        )}
+      />
+    </button>
+  );
+}
+
 export function PageHeader({
   eyebrow,
   title,

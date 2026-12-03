@@ -2,8 +2,8 @@ import { act, fireEvent, render, renderHook, screen } from "@testing-library/rea
 import { invoke } from "@tauri-apps/api/core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { useLiveLines, type AudioAccess, type LiveLine, type MeetingPlan } from "../lib/meetings";
-import { Transcript, Warning } from "./MeetingNote";
+import { useLiveLines, type AudioAccess, type LiveLine, type MeetingPlan, type MeetingView } from "../lib/meetings";
+import { MeetingNote, Transcript, Warning } from "./MeetingNote";
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(),
@@ -406,5 +406,74 @@ describe("the live transcript", () => {
     expect(result.current.map((l) => l.text)).toEqual(["Shall we start"]);
     unmount();
     vi.useRealTimers();
+  });
+});
+
+describe("a finished note", () => {
+  // Its own key: the tests above leave notes "k" running in the shared live state.
+  const note = (changes: Partial<MeetingPlan> = {}): MeetingPlan => ({
+    key: "done",
+    event: { uid: "note:1", title: "", url: "", startMs: 0, endMs: 0 },
+    mode: "local",
+    phase: "ended",
+    source: "system",
+    server: "",
+    remote: null,
+    transcript: "[00:01] Me: We agreed to ship on Friday.",
+    notes: "",
+    error: null,
+    adhoc: true,
+    ...changes,
+  });
+  const view: MeetingView = {
+    profile: { name: "Vyrra Notes", server: "", source: "system", image: null },
+    avatar: "",
+    sources: [["system", "All system audio"]],
+    plans: [],
+    active: null,
+    writing: [],
+    ready: true,
+    writer: true,
+  };
+  const shown = (plan: MeetingPlan, reload = async () => {}) => render(<MeetingNote plan={plan} view={view} reload={reload} />);
+  const asked = () => mockedInvoke.mock.calls.filter(([command]) => command === "meeting_summarize");
+
+  beforeEach(() => {
+    mockedInvoke.mockReset();
+    mockedInvoke.mockImplementation(async (command) => (command === "meeting_audio_access" ? "granted" : null));
+  });
+
+  it("copies with the icon the rest of the app copies with", async () => {
+    shown(note());
+    expect((await screen.findByRole("button", { name: "Copy notes" })).querySelector("svg")).toHaveClass("lucide-copy");
+  });
+
+  it("writes AI notes when asked, not by itself", async () => {
+    const reload = vi.fn(async () => {});
+    shown(note(), reload);
+    const write = await screen.findByRole("button", { name: "Write AI notes" });
+    // The transcript is the note. Nothing more is said about notes nobody asked for.
+    expect(screen.queryByText("No AI notes yet.")).not.toBeInTheDocument();
+    expect(asked()).toHaveLength(0);
+
+    fireEvent.click(write);
+    await vi.waitFor(() => expect(asked()).toEqual([["meeting_summarize", { key: "done" }]]));
+    await vi.waitFor(() => expect(reload).toHaveBeenCalled());
+  });
+
+  it("says why notes were not written, and offers to try again", async () => {
+    const { unmount } = shown(note({ notesError: "The writing model stopped." }));
+    expect(await screen.findByRole("button", { name: "Try again" })).toBeInTheDocument();
+    expect(screen.getByText("The writing model stopped.")).toBeInTheDocument();
+    unmount();
+
+    // A refusal that is not kept on the note shows under the button it answers.
+    mockedInvoke.mockImplementation(async (command) => {
+      if (command === "meeting_summarize") throw "There is too little here to write notes from.";
+      return command === "meeting_audio_access" ? "granted" : null;
+    });
+    shown(note({ transcript: "[00:00] Me: Hello." }));
+    fireEvent.click(await screen.findByRole("button", { name: "Write AI notes" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("There is too little here to write notes from.");
   });
 });

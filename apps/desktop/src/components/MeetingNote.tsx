@@ -1,7 +1,7 @@
 import { PureComponent, createRef, memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   ArrowLeft,
-  ClipboardCopy,
+  Copy,
   Download,
   ExternalLink,
   LoaderCircle,
@@ -432,18 +432,23 @@ function AiNotes({ plan, view, reload }: { plan: MeetingPlan; view: MeetingView;
       </section>
     );
   if (!hasContent) return null;
+  // A failure the note keeps is told once, not again as the answer to this click.
+  const refused = error !== plan.notesError ? error : "";
+  const ask = (
+    <Button variant="secondary" disabled={busy} onClick={() => void write()}>
+      <Sparkles size={15} />
+      {plan.notesError ? "Try again" : "Write AI notes"}
+    </Button>
+  );
+  // With nothing to say, the offer is the button alone.
+  if (!plan.notesError && !refused) return ask;
   return (
     <section className="ai-card space-y-3">
-      <p className="text-sm leading-6 text-ink-soft">
-        {plan.notesError ?? "No AI notes yet."}
-      </p>
-      <Button variant="secondary" disabled={busy} onClick={() => void write()}>
-        <Sparkles size={15} />
-        {plan.notesError ? "Try again" : "Write AI notes"}
-      </Button>
-      {error && (
+      {plan.notesError && <p className="text-sm leading-6 text-ink-soft">{plan.notesError}</p>}
+      {ask}
+      {refused && (
         <p role="alert" className="text-sm text-ink-soft">
-          {error}
+          {refused}
         </p>
       )}
     </section>
@@ -547,7 +552,7 @@ export function MeetingNote({
               {final && (
                 <>
                   <QuietIcon
-                    icon={ClipboardCopy}
+                    icon={Copy}
                     label="Copy notes"
                     onClick={() =>
                       void act(() => navigator.clipboard.writeText(noteText(plan)), "Copied to the clipboard.")

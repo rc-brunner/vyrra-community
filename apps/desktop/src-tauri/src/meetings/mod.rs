@@ -46,6 +46,8 @@ pub struct Profile {
     image: Option<String>,
     server: String,
     source: String,
+    /// Write AI notes when a meeting ends, without being asked for them.
+    auto_notes: bool,
 }
 impl Default for Profile {
     fn default() -> Self {
@@ -54,6 +56,7 @@ impl Default for Profile {
             image: None,
             server: String::new(),
             source: local::sources().first().map(|s| s.0).unwrap_or("").into(),
+            auto_notes: false,
         }
     }
 }
@@ -296,7 +299,8 @@ impl Meetings {
         })
     }
     /// Writes notes from the transcript and the user's own notes. Automatic runs (`force` false)
-    /// happen once after a meeting ends; a failure is recorded instead of retried.
+    /// are for users who turned them on, and happen once after a meeting ends; a failure is
+    /// recorded instead of retried.
     fn notes(&self, app: &AppHandle, key: &str, force: bool) -> Result<()> {
         let db = store::read(&self.dir)?;
         let p = db
@@ -311,13 +315,19 @@ impl Meetings {
                 Ok(())
             };
         }
-        if !force
-            && (!p.notes.is_empty() || p.notes_error.is_some() || p.transcript.trim().is_empty())
-        {
+        if !force && !automatic(&db.profile, p) {
             return Ok(());
         }
         if p.transcript.trim().is_empty() && p.mine.trim().is_empty() {
             return Err("There is no transcript or note to work from yet.");
+        }
+        if substance(p) < NOTES_NEED {
+            // Nothing is recorded on the note, so it can be asked again once it holds more.
+            return if force {
+                Err("There is too little here to write notes from.")
+            } else {
+                Ok(())
+            };
         }
         let _writing = {
             let mut busy = self.writing.lock().unwrap_or_else(|p| p.into_inner());
@@ -485,6 +495,27 @@ impl Meetings {
             }
         });
     }
+}
+/// The least a note must hold before AI notes are written from it, in letters and digits: about
+/// two short sentences. Given less, the writing model makes up the rest of a meeting.
+const NOTES_NEED: usize = 40;
+/// How much a note holds to write AI notes from: the letters and digits of what was said, without
+/// timestamps, speaker names and invented filler, and of what the user typed.
+fn substance(p: &Plan) -> usize {
+    let letters = |text: &str| text.chars().filter(|c| c.is_alphanumeric()).count();
+    plain_transcript(&p.transcript)
+        .lines()
+        .map(|line| letters(line.split_once(": ").map_or(line, |(_, said)| said)))
+        .sum::<usize>()
+        + letters(&p.mine)
+}
+/// Whether a note that ended gets AI notes without being asked: only for a user who wants every
+/// note summarized, and once. Not over notes that exist, after a failure or with no transcript.
+fn automatic(profile: &Profile, p: &Plan) -> bool {
+    profile.auto_notes
+        && p.notes.is_empty()
+        && p.notes_error.is_none()
+        && !p.transcript.trim().is_empty()
 }
 /// A note of the user's own that holds nothing: no words, none typed, no title.
 fn hollow(p: &Plan) -> bool {
@@ -678,6 +709,14 @@ pub fn meeting_profile(
         d.profile.name = name.into();
         d.profile.server = server;
         d.profile.source = source;
+        Ok(())
+    })
+}
+/// Chooses whether a note that ends gets AI notes without being asked.
+#[tauri::command]
+pub fn meeting_auto_notes(state: State<'_, Meetings>, on: bool) -> Result<()> {
+    store::update(&state.dir, |d| {
+        d.profile.auto_notes = on;
         Ok(())
     })
 }
@@ -1418,6 +1457,8 @@ mod tests {
         let db: store::Store = serde_json::from_str(old).unwrap();
         let p = &db.plans[0];
         assert!(!p.adhoc && p.title.is_empty() && p.mine.is_empty() && p.duration_ms == 0);
+        // A profile from before the setting existed leaves AI notes to be asked for.
+        assert!(!db.profile.auto_notes);
         assert_eq!(
             clean_title("Weekly\u{7}sync").unwrap_err(),
             "Use a title under 200 characters."
@@ -1476,6 +1517,19 @@ mod tests {
         })
         .unwrap();
         assert_eq!(store::read(path).unwrap().profile.name, "Nova");
+        assert!(!store::read(path).unwrap().profile.auto_notes);
+        store::update(path, |db| {
+            db.profile.auto_notes = true;
+            Ok(())
+        })
+        .unwrap();
+        let kept = store::read(path).unwrap().profile;
+        assert!(kept.auto_notes && kept.name == "Nova");
+        assert!(
+            std::fs::read_to_string(path.join("meetings-v1.json"))
+                .unwrap()
+                .contains(r#""autoNotes":true"#)
+        );
         let lock = store::owner(path).unwrap();
         assert!(store::owner(path).is_err());
         drop(lock);
@@ -1492,5 +1546,54 @@ mod tests {
             std::fs::read_to_string(path.join("meetings-v1.json")).unwrap(),
             "broken"
         );
+    }
+    #[test]
+    fn ai_notes_wait_to_be_asked_for_and_need_something_to_go_on() {
+        let plan = |transcript: &str, mine: &str, notes: &str, failed: bool| -> Plan {
+            serde_json::from_value(serde_json::json!({
+                "key": "k",
+                "event": {"uid": "note:1", "title": "", "url": "", "startMs": 1, "endMs": 0},
+                "mode": "local", "phase": "ended", "source": "system", "server": "", "remote": null,
+                "transcript": transcript, "notes": notes, "error": null, "adhoc": true, "mine": mine,
+                "notesError": failed.then_some("The writing model stopped."),
+            }))
+            .unwrap()
+        };
+        let spoken = "[00:01] Me: We agreed to ship the update on Friday.";
+        let on = Profile {
+            auto_notes: true,
+            ..Profile::default()
+        };
+        // Notes wait to be asked for, unless the user wants every note summarized.
+        assert!(!automatic(
+            &Profile::default(),
+            &plan(spoken, "", "", false)
+        ));
+        assert!(automatic(&on, &plan(spoken, "", "", false)));
+        // Then they are written once: not over notes, after a failure or from no transcript.
+        assert!(!automatic(&on, &plan(spoken, "", "## Summary", false)));
+        assert!(!automatic(&on, &plan(spoken, "", "", true)));
+        assert!(!automatic(&on, &plan(" ", "Typed by hand.", "", false)));
+
+        // What a note holds counts without timestamps and speakers, in any script, and with
+        // what the user typed.
+        assert_eq!(substance(&plan("[00:00] Me: Hello.", "", "", false)), 5);
+        assert_eq!(substance(&plan(spoken, "", "", false)), 31);
+        assert_eq!(substance(&plan(spoken, "Ask Ana: 2 quotes", "", false)), 44);
+        assert_eq!(
+            substance(&plan("[00:03] Them: 我们周五发布更新。", "", "", false)),
+            8
+        );
+        assert_eq!(substance(&plan("", " \n ", "", false)), 0);
+        // Filler the speech model invents over silence is not something to go on.
+        assert_eq!(substance(&plan("[00:04] Me: Thank you.", "", "", false)), 0);
+
+        // A word or a single short sentence is not a meeting. Two sentences are enough.
+        assert!(substance(&plan("[00:00] Me: Hello.", "", "", false)) < NOTES_NEED);
+        let asked = "[00:01] Me: Can you send the contract to Dana by Monday?";
+        assert!(substance(&plan(asked, "", "", false)) < NOTES_NEED);
+        let answered =
+            format!("{asked}\n[00:06] Them: Yes, and I will book the venue for the ninth.");
+        assert!(substance(&plan(&answered, "", "", false)) >= NOTES_NEED);
     }
 }

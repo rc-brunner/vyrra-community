@@ -75,6 +75,7 @@ pub fn run() {
             meetings::calendar::meeting_calendar,
             meetings::meeting_list,
             meetings::meeting_profile,
+            meetings::meeting_auto_notes,
             meetings::meeting_picture,
             meetings::meeting_key,
             meetings::meeting_schedule,

@@ -33,6 +33,8 @@ export interface ParticipantProfile {
   server: string;
   source: string;
   image: string | null;
+  /** AI notes are written when a note ends, without being asked for. */
+  autoNotes?: boolean;
 }
 export interface MeetingView {
   profile: ParticipantProfile;
@@ -80,6 +82,8 @@ export const stopNotes = () => invoke<void>("meeting_stop_active").finally(refre
 export const updateNote = (key: string, changes: { title?: string; mine?: string }) =>
   invoke<void>("meeting_update", { key, title: changes.title ?? null, mine: changes.mine ?? null });
 export const writeNotes = (key: string) => invoke<void>("meeting_summarize", { key });
+/** Chooses whether a note that ends gets AI notes without being asked. */
+export const setAutoNotes = (on: boolean) => invoke<void>("meeting_auto_notes", { on });
 export const askMeeting = (key: string, question: string) =>
   invoke<string>("meeting_ask", { key, question });
 export const upcomingMeetings = (prompt: boolean) =>

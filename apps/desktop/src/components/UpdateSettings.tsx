@@ -1,7 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { ArrowUpRight, CircleArrowUp, RefreshCw } from "lucide-react";
 
-import { cn } from "../lib/cn";
 import { message } from "../lib/dictation";
 import { isNativeDesktop } from "../lib/native";
 import {
@@ -15,7 +14,7 @@ import {
   useUpdateStatus,
   type UpdateStatus,
 } from "../lib/updates";
-import { Button, Card, InlineNotice, PageHeader } from "./ui";
+import { Button, Card, InlineNotice, PageHeader, Switch } from "./ui";
 
 function when(ms: number) {
   return new Date(ms).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
@@ -45,38 +44,6 @@ function summary(status: UpdateStatus) {
     default:
       return status.checkedAt ? `Last checked ${when(status.checkedAt)}.` : "Not checked yet.";
   }
-}
-
-function Switch({
-  checked,
-  label,
-  onChange,
-}: {
-  checked: boolean;
-  label: string;
-  onChange: (checked: boolean) => void;
-}) {
-  return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={checked}
-      aria-label={label}
-      onClick={() => onChange(!checked)}
-      className={cn(
-        "relative h-7 w-12 shrink-0 rounded-full border transition-colors focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-focus",
-        checked ? "border-accent bg-accent" : "border-line-strong bg-surface-strong",
-      )}
-    >
-      <span
-        aria-hidden="true"
-        className={cn(
-          "absolute top-1 size-[1.12rem] rounded-full bg-surface-raised shadow-sm transition-[left]",
-          checked ? "left-[1.55rem]" : "left-1",
-        )}
-      />
-    </button>
-  );
 }
 
 function Row({

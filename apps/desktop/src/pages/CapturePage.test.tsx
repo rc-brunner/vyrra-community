@@ -50,6 +50,7 @@ describe("desktop dictation", () => {
     const view = render(<CapturePage />);
     const button = screen.getByRole("button", { name: "Start dictation" });
     expect(button).toHaveAttribute("aria-keyshortcuts", shortcut);
+    expect(screen.getByRole("button", { name: "Copy" }).querySelector("svg")).toHaveClass("lucide-copy");
     expect(Array.from(button.querySelectorAll("kbd"), (key) => key.textContent)).toEqual(keys);
     fireEvent.keyDown(window, {key:"Enter", ...modifier, repeat:true});
     fireEvent.keyDown(window, {key:"Enter", ...modifier, isComposing:true});
