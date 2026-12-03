@@ -612,10 +612,13 @@ const ATTEMPT_LIMIT: Duration = Duration::from_secs(20);
 /// How many attempts may wait on the system at once. While it answers none of them, more would
 /// only wait with them.
 const ATTEMPTS_AT_ONCE: usize = 3;
+/// A source that has been open this long has settled. One that stops sooner is not opened again
+/// every second.
+const STEADY: Duration = Duration::from_secs(30);
 const UNANSWERED: &str = "The audio device did not answer.";
 
 /// How long to wait before opening a source again: a second after it stops, then twice as long
-/// after each attempt that fails, up to eight seconds.
+/// after each attempt that fails or does not last, up to eight seconds.
 fn patience(failures: u32) -> Duration {
     Duration::from_secs(1 << failures.min(3))
 }
@@ -631,7 +634,7 @@ struct Reopen<T> {
     due: Option<Instant>,
     /// The attempt in progress, and when it began.
     attempt: Option<(mpsc::Receiver<Result<T>>, Instant)>,
-    /// Attempts that failed since the source stopped.
+    /// Attempts since the source last settled that failed, or opened it only briefly.
     failures: u32,
     /// Held by every attempt until it ends, the ones left behind too.
     running: Arc<()>,
@@ -646,11 +649,16 @@ impl<T: Send + 'static> Reopen<T> {
             running: Arc::new(()),
         }
     }
-    /// The source stopped at `now`.
-    fn lost(&mut self, now: Instant) {
-        self.failures = 0;
+    /// The source stopped at `now`. `steady` is whether it had settled. One that keeps stopping
+    /// soon after it opens waits longer each time, like one that does not open.
+    fn lost(&mut self, now: Instant, steady: bool) {
+        self.failures = if steady {
+            0
+        } else {
+            self.failures.saturating_add(1)
+        };
         self.attempt = None;
-        self.due = Some(now + patience(0));
+        self.due = Some(now + patience(self.failures));
     }
     /// The source will not come back, so nothing more is tried.
     fn stop(&mut self) {
@@ -658,7 +666,7 @@ impl<T: Send + 'static> Reopen<T> {
         self.attempt = None;
     }
     fn failed(&mut self, now: Instant) {
-        self.failures += 1;
+        self.failures = self.failures.saturating_add(1);
         self.due = Some(now + patience(self.failures));
     }
     /// Moves the attempts along. Gives the source once one has opened it, and the reason when
@@ -740,9 +748,14 @@ struct Side<T> {
     source: Option<T>,
     /// Why there is no source.
     missing: Option<&'static str>,
+    /// When the source was last opened.
+    opened: Instant,
     again: Reopen<T>,
     /// Whether opening the source again can help after this error.
     returns: fn(&str) -> bool,
+    /// The last attempt was turned down for good, and that is being asked once more. A service
+    /// that has just restarted may not give its last word first.
+    doubted: bool,
 }
 impl<T: Sound> Side<T> {
     /// `first` is the source as the notes opened it, or why they could not.
@@ -757,7 +770,7 @@ impl<T: Sound> Side<T> {
             Ok(source) => (Some(source), None),
             Err(error) => {
                 if returns(error) {
-                    again.lost(now);
+                    again.lost(now, true);
                 }
                 (None, Some(error))
             }
@@ -765,8 +778,10 @@ impl<T: Sound> Side<T> {
         Self {
             source,
             missing,
+            opened: now,
             again,
             returns,
+            doubted: false,
         }
     }
     /// What the source heard since the last tick, and whether it stopped or came back on this one.
@@ -777,17 +792,23 @@ impl<T: Sound> Side<T> {
                 Some(Ok(source)) => {
                     self.source = Some(source);
                     self.missing = None;
+                    self.opened = now;
+                    self.doubted = false;
                     turn = Turn::Back;
                 }
-                // This answer is final, and says more than that the source stopped.
+                // This answer is final once it is given twice in a row, and says more than that
+                // the source stopped.
                 Some(Err(error)) if !(self.returns)(error) => {
-                    self.again.stop();
-                    if self.missing != Some(error) {
-                        self.missing = Some(error);
-                        turn = Turn::Lost;
+                    if std::mem::replace(&mut self.doubted, true) {
+                        self.again.stop();
+                        if self.missing != Some(error) {
+                            self.missing = Some(error);
+                            turn = Turn::Lost;
+                        }
                     }
                 }
-                _ => {}
+                Some(Err(_)) => self.doubted = false,
+                None => {}
             }
         }
         let heard = match &self.source {
@@ -802,7 +823,8 @@ impl<T: Sound> Side<T> {
                 }
                 self.missing = Some(error);
                 if (self.returns)(error) {
-                    self.again.lost(now);
+                    let steady = now.duration_since(self.opened) >= STEADY;
+                    self.again.lost(now, steady);
                 } else {
                     self.again.stop();
                 }
@@ -1602,12 +1624,13 @@ mod tests {
 
     #[test]
     fn a_source_that_stops_is_opened_again() {
-        // What happened to the call's audio when macOS restarted its capture service four minutes
-        // into a call: the capture ended, and the other fifty minutes held one side.
+        // What happened to the call's audio when macOS restarted its capture service a few minutes
+        // into a call: the capture ended, and the rest of the note held one side.
         let desk = Desk::default();
-        let start = Instant::now();
-        let mut side = Side::new(desk.open(), desk.opener(), |_| true, start);
-        assert_eq!(side.tick(start), (vec![0.5], Turn::Same));
+        let begun = Instant::now();
+        let mut side = Side::new(desk.open(), desk.opener(), |_| true, begun);
+        assert_eq!(side.tick(begun), (vec![0.5], Turn::Same));
+        let start = begun + SECOND * 240;
         desk.stop("It stopped.");
         assert_eq!(side.tick(start), (vec![], Turn::Lost));
         assert_eq!(side.missing, Some("It stopped."));
@@ -1622,8 +1645,43 @@ mod tests {
         // And again the next time, as soon as the first time.
         desk.stop("It stopped.");
         assert_eq!(side.tick(start + SECOND * 60), (vec![], Turn::Lost));
+        assert_eq!(settle(&mut side, start + SECOND * 61 - TENTH), Turn::Same);
         assert_eq!(settle(&mut side, start + SECOND * 61), Turn::Back);
         desk.closed(2);
+    }
+    #[test]
+    fn a_source_that_keeps_stopping_is_opened_less_often() {
+        let desk = Desk::default();
+        let begun = Instant::now();
+        let mut side = Side::new(desk.open(), desk.opener(), |_| true, begun);
+        let mut now = begun + STEADY;
+        desk.stop("It stopped.");
+        assert_eq!(side.tick(now), (vec![], Turn::Lost));
+        now += SECOND;
+        assert_eq!(settle(&mut side, now), Turn::Back);
+        // It opens, and stops again at once. A capture that will not stay open is not opened and
+        // closed every second for the rest of the note.
+        for wait in [2, 4, 8, 8] {
+            desk.stop("It stopped.");
+            assert_eq!(side.tick(now + TENTH), (vec![], Turn::Lost));
+            now += TENTH + SECOND * wait;
+            assert_eq!(settle(&mut side, now - TENTH), Turn::Same, "{wait} s");
+            assert_eq!(settle(&mut side, now), Turn::Back, "{wait} s");
+        }
+        // Once it has stayed open, the next stop is answered in a second again.
+        now += STEADY;
+        assert_eq!(side.tick(now), (vec![0.5], Turn::Same));
+        desk.stop("It stopped.");
+        assert_eq!(side.tick(now), (vec![], Turn::Lost));
+        assert_eq!(settle(&mut side, now + SECOND - TENTH), Turn::Same);
+        assert_eq!(settle(&mut side, now + SECOND), Turn::Back);
+        // Notes that began a moment ago count as not settled yet.
+        let desk = Desk::default();
+        let mut side = Side::new(desk.open(), desk.opener(), |_| true, begun);
+        desk.stop("It stopped.");
+        assert_eq!(side.tick(begun + SECOND), (vec![], Turn::Lost));
+        assert_eq!(settle(&mut side, begun + SECOND * 3 - TENTH), Turn::Same);
+        assert_eq!(settle(&mut side, begun + SECOND * 3), Turn::Back);
     }
     #[test]
     fn attempts_that_fail_come_further_apart() {
@@ -1649,18 +1707,37 @@ mod tests {
     #[test]
     fn a_final_answer_is_not_asked_for_again() {
         let returns: fn(&str) -> bool = |error| !["Refused.", "Turned off."].contains(&error);
-        let start = Instant::now();
-        // The source stops, and the attempt to open it again is refused. The refusal is what the
-        // note then says, since it names the way out.
+        let begun = Instant::now();
+        let start = begun + STEADY;
+        // The source stops, and the attempts to open it again are refused. The first refusal is
+        // asked about once more. The second stands, and is what the note then says, since it
+        // names the way out.
         let desk = Desk::default();
-        let mut side = Side::new(desk.open(), desk.opener(), returns, start);
+        let mut side = Side::new(desk.open(), desk.opener(), returns, begun);
         desk.stop("It stopped.");
         assert_eq!(side.tick(start), (vec![], Turn::Lost));
-        desk.answers.lock().unwrap().push_back("Refused.");
-        assert_eq!(settle(&mut side, start + SECOND), Turn::Lost);
-        assert_eq!((desk.attempts(), side.missing), (2, Some("Refused.")));
+        desk.answers.lock().unwrap().extend(["Refused."; 2]);
+        assert_eq!(settle(&mut side, start + SECOND), Turn::Same);
+        assert_eq!((desk.attempts(), side.missing), (2, Some("It stopped.")));
+        assert_eq!(settle(&mut side, start + SECOND * 3), Turn::Lost);
+        assert_eq!((desk.attempts(), side.missing), (3, Some("Refused.")));
         assert_eq!(settle(&mut side, start + SECOND * 3600), Turn::Same);
-        assert_eq!(desk.attempts(), 2);
+        assert_eq!(desk.attempts(), 3);
+        // A refusal that is not repeated was not the last word: after another answer, or none,
+        // the next refusal is asked about again.
+        let desk = Desk::default();
+        let mut side = Side::new(desk.open(), desk.opener(), returns, begun);
+        desk.stop("It stopped.");
+        assert_eq!(side.tick(start), (vec![], Turn::Lost));
+        desk.answers
+            .lock()
+            .unwrap()
+            .extend(["Refused.", "Away.", "Refused."]);
+        for second in [1, 3, 7] {
+            assert_eq!(settle(&mut side, start + SECOND * second), Turn::Same);
+        }
+        assert_eq!(settle(&mut side, start + SECOND * 15), Turn::Back);
+        assert_eq!((desk.attempts(), side.missing), (5, None));
         // A source the user turned off stays off.
         let desk = Desk::default();
         let mut side = Side::new(desk.open(), desk.opener(), returns, start);
