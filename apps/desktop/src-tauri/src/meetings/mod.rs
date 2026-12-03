@@ -106,6 +106,22 @@ pub struct Live {
     warning: Option<String>,
     /// Only the microphone is being recorded: the call's audio could not be captured.
     mic_only: bool,
+    /// The newest transcript lines, ahead of the saved transcript the view reloads on its own
+    /// clock: the last few saved lines, then what each speaker is saying now.
+    lines: Vec<LiveLine>,
+}
+/// A transcript line as the live view shows it.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct LiveLine {
+    who: &'static str,
+    /// Time into the recording, written as in the saved transcript.
+    time: String,
+    text: String,
+    /// Still being said. The chunk that covers this audio replaces it with the saved line.
+    soft: bool,
+    /// How many saved lines of this speaker and time come before this one. The view counts the
+    /// same lines in its copy of the transcript to tell whether it already holds this one.
+    nth: usize,
 }
 /// Transcript lines without timestamps or invented filler, for the writing model.
 pub(crate) fn plain_transcript(text: &str) -> String {

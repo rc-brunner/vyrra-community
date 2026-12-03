@@ -1,7 +1,7 @@
 import {readFileSync} from "node:fs";
 import {resolve} from "node:path";
 import {describe,expect,it} from "vitest";
-import {calendarCalls,clock,duration,liveLabel,meetingLink,noteBlocks,noteText,noteTitle,systemAudioAdvice,transcriptTurns,warningPane,type LiveNotes,type MeetingPlan} from "./meetings";
+import {afterRefusal,calendarCalls,clock,duration,liveLabel,meetingLink,noteBlocks,noteText,noteTitle,systemAudioAdvice,transcriptTurns,unsavedTurns,warningPane,type LiveLine,type LiveNotes,type MeetingPlan} from "./meetings";
 const ics=(...props:string[])=>["BEGIN:VCALENDAR","VERSION:2.0","BEGIN:VEVENT","UID:studio-series","SUMMARY:Studio standup","URL:https://meet.google.com/aaa-bbbb-ccc",...props,"END:VEVENT","END:VCALENDAR"].join("\r\n");
 const now=Date.parse("2027-03-12T00:00Z");
 describe("meeting calendar import",()=>{
@@ -29,8 +29,57 @@ describe("meeting note text", () => {
     ]);
   });
 
+  it("shows live lines after the saved transcript until it holds them", () => {
+    const line = (who: string, time: string, text: string, soft = false, nth = 0): LiveLine => ({ who, time, text, soft, nth });
+    // What the capture sends: its newest saved lines, then what each speaker is saying now.
+    const live = [
+      line("Them", "00:09", "Good, thanks."),
+      line("Me", "00:15", "Great. Shall we start?"),
+      line("Them", "00:21", "Yes, the first item is", true),
+    ];
+    // The page’s copy of the transcript is a reload behind: it ends at 00:09.
+    const behind = transcriptTurns("[00:01] Me: Hello there.\n[00:09] Them: Good, thanks.");
+    expect(unsavedTurns(behind, live)).toEqual([
+      { who: "Me", mine: true, lines: [{ time: "00:15", text: "Great. Shall we start?", soft: false }] },
+      { who: "Them", mine: false, lines: [{ time: "00:21", text: "Yes, the first item is", soft: true }] },
+    ]);
+    // Once reloaded, only the words still being said are left over.
+    const current = transcriptTurns("[00:01] Me: Hello there.\n[00:09] Them: Good, thanks.\n[00:15] Me: Great. Shall we start?");
+    expect(unsavedTurns(current, live)).toEqual([
+      { who: "Them", mine: false, lines: [{ time: "00:21", text: "Yes, the first item is", soft: true }] },
+    ]);
+    // The saved line for a moment replaces the provisional one, whatever its final words are.
+    const saved = transcriptTurns("[00:21] Them: Yes, the first item is hiring.");
+    expect(unsavedTurns(saved, [line("Them", "00:21", "Yes, the first item is", true)])).toEqual([]);
+    // The same time from the other speaker is a different line.
+    expect(unsavedTurns(saved, [line("Me", "00:21", "Okay", true)])).toHaveLength(1);
+    // Pausing right after a word cuts a line short, and what is said next starts in the same
+    // second. It is a second line with that time, so the first one doesn't stand in for it.
+    const paused = transcriptTurns("[01:05] Me: So.");
+    expect(unsavedTurns(paused, [line("Me", "01:05", "So."), line("Me", "01:05", "The next thing is", true, 1)])).toEqual([
+      { who: "Me", mine: true, lines: [{ time: "01:05", text: "The next thing is", soft: true }] },
+    ]);
+    const resumed = transcriptTurns("[01:05] Me: So.\n[01:05] Me: The next thing is pricing.");
+    expect(unsavedTurns(resumed, [line("Me", "01:05", "The next thing is", true, 1)])).toEqual([]);
+    expect(unsavedTurns(paused, [line("Me", "01:05", "The next thing is pricing.", false, 1)])).toHaveLength(1);
+    // One speaker’s unsaved lines stay in one turn, and a long transcript is no obstacle.
+    const long = transcriptTurns(Array.from({ length: 400 }, (_, i) => `[${clock(i * 7000)}] ${i % 2 ? "Me" : "Them"}: Line ${i}.`).join("\n"));
+    expect(unsavedTurns(long, [line("Me", clock(399 * 7000), "Line 399."), line("Me", "46:40", "And", true), line("Me", "46:47", "then", true)])).toEqual([
+      { who: "Me", mine: true, lines: [{ time: "46:40", text: "And", soft: true }, { time: "46:47", text: "then", soft: true }] },
+    ]);
+    expect(unsavedTurns([], [])).toEqual([]);
+  });
+
+  it("keeps what a warning says after the part about the macOS setting", () => {
+    const capture = readFileSync(resolve(process.cwd(), "src-tauri/src/meetings/local.rs"), "utf8");
+    const refused = /const AUDIO_REFUSED: &str = "([^"]+)";/.exec(capture)?.[1] ?? "";
+    expect(afterRefusal(refused)).toBe("");
+    expect(afterRefusal(`${refused} Notes stopped after 20 minutes of silence.`)).toBe("Notes stopped after 20 minutes of silence.");
+    expect(afterRefusal("Meeting audio was interrupted.")).toBe("Meeting audio was interrupted.");
+  });
+
   it("names the live state, including notes that only hear the microphone", () => {
-    const live: LiveNotes = { key: "k", title: "", phase: "taking_notes", elapsedMs: 0, paused: false, me: 0, them: 0, backlog: 0, warning: null, micOnly: false };
+    const live: LiveNotes = { key: "k", title: "", phase: "taking_notes", elapsedMs: 0, paused: false, me: 0, them: 0, backlog: 0, warning: null, micOnly: false, lines: [] };
     expect(liveLabel(live)).toBe("Taking notes");
     expect(liveLabel({ ...live, micOnly: true })).toBe("Mic only");
     expect(liveLabel({ ...live, micOnly: true, paused: true })).toBe("Paused");

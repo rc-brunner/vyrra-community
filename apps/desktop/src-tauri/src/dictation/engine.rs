@@ -49,7 +49,8 @@ pub fn load_model(
     // Decode exactly the bytes checked above. Disable Whisper's default transcript logging.
     whisper_rs::install_logging_hooks();
     let mut options = WhisperContextParameters::default();
-    options.use_gpu(false);
+    // Metal is compiled in on Apple Silicon only. Whisper falls back to the CPU if it can't start.
+    options.use_gpu(cfg!(all(target_os = "macos", target_arch = "aarch64")));
     WhisperContext::new_from_buffer_with_params(&bytes, options)
         .map_err(|_| "The local speech engine could not load this model. Try a smaller model.")
 }
@@ -162,6 +163,16 @@ pub fn transcribe(
     audio: &[f32],
     options: &SpeechOptions,
 ) -> Result<String> {
+    transcribe_heard(model, audio, options).map(|(text, _)| text)
+}
+
+/// The text, and the language Whisper decoded it in: the one asked for, or the one it detected.
+/// A caller can ask for that language on more of the same speech and skip the detection.
+pub fn transcribe_heard(
+    model: &WhisperContext,
+    audio: &[f32],
+    options: &SpeechOptions,
+) -> Result<(String, Option<&'static str>)> {
     options.validate()?;
     // Silence and very short clicks otherwise cause Whisper to invent a closing phrase.
     if audio.len() < 3_200
@@ -215,10 +226,12 @@ pub fn transcribe(
     if text.is_empty() {
         return Err("No speech was detected.");
     }
+    let language = whisper_rs::get_lang_str(state.full_lang_id_from_state());
     let phrase = spoken_phrase(text);
-    Ok(options
+    let text = options
         .snippets
         .iter()
         .find(|s| spoken_phrase(&s.phrase) == phrase)
-        .map_or_else(|| text.to_owned(), |s| s.text.clone()))
+        .map_or_else(|| text.to_owned(), |s| s.text.clone());
+    Ok((text, language))
 }

@@ -1,10 +1,14 @@
 use super::{
-    Live, Meetings, Plan, Result,
+    Live, LiveLine, Meetings, Plan, Result,
     transcript::{self, Line, RATE, Who},
 };
 use crate::dictation::{Dictation, audio::Microphone, catalog::MeetingDecoder};
 use std::{
-    sync::{atomic::Ordering, mpsc},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, AtomicUsize, Ordering},
+        mpsc,
+    },
     time::{Duration, Instant},
 };
 use tauri::{AppHandle, Manager, PhysicalPosition};
@@ -59,7 +63,7 @@ fn capture_warning(source: &str, refused: bool) -> &'static str {
     if refused {
         AUDIO_REFUSED
     } else if source == SYSTEM {
-        "Vyrra can only hear your microphone, so the other people on this call are missing from these notes. Your Mac’s audio couldn’t be recorded this time. Stop these notes and start new ones to try again."
+        "Vyrra can only hear your microphone this time. Start new notes to try again."
     } else {
         "Vyrra can only hear your microphone, not the meeting app. Open the meeting app first, then start new notes."
     }
@@ -159,17 +163,48 @@ fn show_indicator(app: &AppHandle) -> Result<()> {
         .map_err(|_| "The visible meeting indicator could not open.")
 }
 
+/// A stretch of one speaker's audio, placed in recorded time.
 struct Chunk {
     who: Who,
     start: usize,
     pcm: Vec<f32>,
 }
 
+/// Work for the decoder, in the order it was cut.
+enum Job {
+    /// A finished chunk. Its words are saved.
+    Final(Chunk),
+    /// Everything a speaker has said since their last finished chunk. Its words are shown until
+    /// that audio is saved.
+    Preview(Chunk),
+    /// A speaker's provisional line covered audio that turned out to hold no speech.
+    Clear(Who),
+}
+
+/// New audio a track gathers before its provisional line is decoded again.
+const PREVIEW_STEP: usize = RATE * 4 / 5;
+/// The shortest time between two provisional decodes.
+const PREVIEW_EVERY: Duration = Duration::from_millis(700);
+/// Audio a provisional line needs while nobody's language is known yet. Whisper guesses the
+/// language badly from less.
+const PREVIEW_UNSURE: usize = RATE * 2;
+/// Audio a chunk needs before the language Whisper heard in it is used for provisional lines.
+const SURE: usize = RATE * 3;
+/// Saved lines the live view is sent along with the provisional ones. It reloads the saved
+/// transcript on its own clock, and these cover the moment in between.
+const RECENT: usize = 3;
+/// How far back saved lines can share a second with a newer one. Far fewer chunks fit in one.
+const ALIKE: usize = 8;
+
 struct Track {
     who: Who,
     pcm: Vec<f32>,
     start: usize,
     level: f32,
+    /// How much of `pcm` the last provisional decode covered.
+    previewed: usize,
+    /// Whether a provisional decode was sent for the audio now in `pcm`.
+    shown: bool,
 }
 impl Track {
     fn new(who: Who) -> Self {
@@ -178,6 +213,8 @@ impl Track {
             pcm: Vec::new(),
             start: 0,
             level: 0.0,
+            previewed: 0,
+            shown: false,
         }
     }
     fn push(&mut self, samples: &[f32], recorded: Duration) {
@@ -190,8 +227,9 @@ impl Track {
             self.pcm.resize(self.pcm.len() + expected - have, 0.0);
         }
     }
-    /// The next chunk to decode, or the remainder when `all` is set. Silent chunks are skipped.
-    fn take(&mut self, all: bool) -> Option<Chunk> {
+    /// The next chunk to decode, or the remainder when `all` is set. A silent chunk is skipped,
+    /// and takes back the provisional line its audio was given.
+    fn take(&mut self, all: bool) -> Option<Job> {
         let cut = if all {
             (!self.pcm.is_empty()).then_some(self.pcm.len())
         } else {
@@ -201,44 +239,265 @@ impl Track {
         let pcm = std::mem::replace(&mut self.pcm, rest);
         let start = self.start;
         self.start += pcm.len();
-        transcript::has_speech(&pcm).then_some(Chunk {
+        self.previewed = 0;
+        let shown = std::mem::take(&mut self.shown);
+        if transcript::has_speech(&pcm) {
+            Some(Job::Final(Chunk {
+                who: self.who,
+                start,
+                pcm,
+            }))
+        } else {
+            shown.then_some(Job::Clear(self.who))
+        }
+    }
+    /// No sound has come in since the last look.
+    fn quiet(&self) -> bool {
+        !transcript::has_sound(&self.pcm[self.previewed..])
+    }
+    /// Everything said since the last chunk, once enough new sound has come in to be worth
+    /// decoding again. The next chunk starts at the same moment and replaces what this shows.
+    fn preview(&mut self) -> Option<Chunk> {
+        if self.pcm.len() < self.previewed + PREVIEW_STEP {
+            return None;
+        }
+        let fresh = transcript::has_sound(&self.pcm[self.previewed..]);
+        self.previewed = self.pcm.len();
+        if !fresh || !transcript::has_speech(&self.pcm) {
+            return None;
+        }
+        self.shown = true;
+        Some(Chunk {
             who: self.who,
-            start,
-            pcm,
+            start: self.start,
+            pcm: self.pcm.clone(),
         })
     }
 }
 
-/// Decodes chunks in order and saves the growing transcript after each one.
-fn decode(state: Meetings, key: String, decoder: MeetingDecoder, chunks: mpsc::Receiver<Chunk>) {
-    let mut lines: Vec<Line> = Vec::new();
-    for chunk in chunks {
-        state.update_live(|l| l.backlog = l.backlog.saturating_sub(1));
-        let text = match decoder.transcribe(&chunk.pcm) {
-            Ok(text) => text,
-            Err("No speech was detected.") => continue,
-            Err(error) => {
-                state.update_live(|l| l.warning = Some(error.into()));
-                continue;
+/// Both speakers' audio.
+struct Tracks {
+    me: Track,
+    them: Track,
+}
+impl Tracks {
+    fn new() -> Self {
+        Self {
+            me: Track::new(Who::Me),
+            them: Track::new(Who::Them),
+        }
+    }
+    /// What goes to the decoder after a tick's audio: each finished chunk, or else one
+    /// provisional look when `look` allows it. `gone` names the sources that have stopped, me
+    /// then them. They can't finish their sentence, so what they left is decoded as it is.
+    ///
+    /// The call always goes first. A microphone often overhears the call from the speakers, and
+    /// its words can only be told from that echo once the call's own words are known. So its
+    /// provisional line waits until the call has nothing new.
+    fn cut(&mut self, gone: [bool; 2], look: bool) -> Vec<Job> {
+        let mut jobs: Vec<Job> = Vec::new();
+        jobs.extend(self.them.take(gone[1]));
+        jobs.extend(self.me.take(gone[0]));
+        if !jobs.is_empty() || !look {
+            return jobs;
+        }
+        let chunk = match self.them.preview() {
+            Some(chunk) => Some(chunk),
+            None if self.them.quiet() => self.me.preview(),
+            None => None,
+        };
+        jobs.extend(chunk.map(Job::Preview));
+        jobs
+    }
+    /// Everything not yet decoded, for a pause or the end of the notes.
+    fn flush(&mut self) -> Vec<Job> {
+        self.cut([true, true], false)
+    }
+}
+
+/// What the capture loop knows about the decoder, so provisional lines only use it while it has
+/// nothing to save.
+#[derive(Default)]
+struct Pace {
+    /// Jobs sent and not finished.
+    waiting: AtomicUsize,
+    /// How long the last decode took, in milliseconds.
+    took_ms: AtomicU64,
+}
+impl Pace {
+    /// Time to leave between provisional decodes. A slow model or machine waits three decodes'
+    /// worth, so most of its effort goes to the chunks that are saved.
+    fn gap(&self) -> Duration {
+        let took = self.took_ms.load(Ordering::Acquire);
+        Duration::from_millis(took.saturating_mul(3)).max(PREVIEW_EVERY)
+    }
+}
+
+fn slot(who: Who) -> usize {
+    match who {
+        Who::Me => 0,
+        Who::Them => 1,
+    }
+}
+
+/// The transcript as the decoder has it: the saved lines, and what each speaker is saying now.
+#[derive(Default)]
+struct Board {
+    lines: Vec<Line>,
+    /// Each speaker's provisional line: me, then them.
+    soft: [Option<Line>; 2],
+    /// The language each speaker was last heard in.
+    heard: [Option<&'static str>; 2],
+}
+impl Board {
+    /// The language to expect from a speaker: their own last one, or else the other side's.
+    fn language(&self, who: Who) -> Option<&'static str> {
+        self.heard[slot(who)].or(self.heard[1 - slot(who)])
+    }
+    /// A finished chunk ends its speaker's provisional line, whether or not it held words.
+    fn settle(&mut self, who: Who, line: Option<Line>) {
+        self.soft[slot(who)] = None;
+        let Some(line) = line else {
+            return;
+        };
+        // The call's side of this moment may still be provisional. A microphone line that
+        // repeats it is echo already, and would only be saved to be removed again.
+        let unsaved: Vec<&Line> = self.soft[slot(Who::Them)].iter().collect();
+        if line.who == Who::Them || !transcript::is_echo(&line, &unsaved) {
+            transcript::add(&mut self.lines, line);
+        }
+    }
+    /// The newest lines for the live view: the last saved ones in transcript order, then the
+    /// provisional ones. A provisional microphone line that repeats the other side is echo, as
+    /// it is among saved lines.
+    fn live(&self) -> Vec<LiveLine> {
+        let mut saved: Vec<&Line> = self.lines.iter().collect();
+        saved.sort_by_key(|l| l.start);
+        let recent = saved.len().saturating_sub(RECENT);
+        let others: Vec<&Line> = self.lines.iter().chain(&self.soft[1]).collect();
+        let soft = self
+            .soft
+            .iter()
+            .flatten()
+            .filter(|l| l.who == Who::Them || !transcript::is_soft_echo(l, &others));
+        // Saved lines before `end` that read like `line` in the transcript: its speaker, in the
+        // same second. Pausing can cut a chunk that short, and the next one starts right there.
+        let alike = |line: &Line, end: usize| {
+            saved[end.saturating_sub(ALIKE)..end]
+                .iter()
+                .filter(|l| l.who == line.who && l.start / RATE == line.start / RATE)
+                .count()
+        };
+        saved[recent..]
+            .iter()
+            .enumerate()
+            .map(|(i, l)| (*l, false, alike(l, recent + i)))
+            .chain(soft.map(|l| (l, true, alike(l, saved.len()))))
+            .map(|(l, soft, nth)| LiveLine {
+                who: l.who.label(),
+                time: transcript::clock(l.start),
+                text: l.text.clone(),
+                soft,
+                nth,
+            })
+            .collect()
+    }
+}
+
+/// A chunk's words as `clean` leaves them, and the language they were heard in. `None` when
+/// nothing was said.
+fn hear(
+    decoder: &MeetingDecoder,
+    pace: &Pace,
+    chunk: &Chunk,
+    hint: Option<&'static str>,
+    clean: fn(&str) -> Option<String>,
+) -> Result<Option<(String, Option<&'static str>)>> {
+    let started = Instant::now();
+    let heard = decoder.transcribe(&chunk.pcm, hint);
+    pace.took_ms
+        .store(started.elapsed().as_millis() as u64, Ordering::Release);
+    match heard {
+        Ok((text, language)) => Ok(clean(&text).map(|text| (text, language))),
+        Err("No speech was detected.") => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn line(chunk: &Chunk, text: String) -> Line {
+    Line {
+        who: chunk.who,
+        start: chunk.start,
+        end: chunk.start + chunk.pcm.len(),
+        text,
+    }
+}
+
+impl Board {
+    /// Does one job. `Ok(true)` when a line was saved, so the transcript has changed.
+    fn apply(&mut self, job: Job, decoder: &MeetingDecoder, pace: &Pace) -> Result<bool> {
+        match job {
+            Job::Final(chunk) => {
+                let heard = hear(decoder, pace, &chunk, None, transcript::clean);
+                let Ok(Some((text, language))) = heard else {
+                    self.settle(chunk.who, None);
+                    return heard.map(|_| false);
+                };
+                if chunk.pcm.len() >= SURE && language.is_some() {
+                    self.heard[slot(chunk.who)] = language;
+                }
+                self.settle(chunk.who, Some(line(&chunk, text)));
+                Ok(true)
             }
-        };
-        let Some(text) = transcript::clean(&text) else {
-            continue;
-        };
-        transcript::add(
-            &mut lines,
-            Line {
-                who: chunk.who,
-                start: chunk.start,
-                end: chunk.start + chunk.pcm.len(),
-                text,
-            },
-        );
-        let rendered = transcript::render(&lines);
-        let _ = state.change(&key, |p| {
-            p.transcript = rendered;
-            Ok(())
-        });
+            Job::Preview(chunk) => {
+                let hint = self.language(chunk.who);
+                let unsure = hint.is_none() && decoder.detects_language();
+                if !unsure || chunk.pcm.len() >= PREVIEW_UNSURE {
+                    // A look that fails is not worth a warning. The chunk that follows says why.
+                    let text = hear(decoder, pace, &chunk, hint, transcript::clean_partial)
+                        .ok()
+                        .flatten()
+                        .map(|(text, _)| text);
+                    self.soft[slot(chunk.who)] = text.map(|text| line(&chunk, text));
+                }
+                Ok(false)
+            }
+            Job::Clear(who) => {
+                self.soft[slot(who)] = None;
+                Ok(false)
+            }
+        }
+    }
+}
+
+/// Decodes jobs in order. Saves the growing transcript after each chunk, and keeps the live
+/// view's newest lines current after every job.
+fn decode(
+    state: Meetings,
+    key: String,
+    decoder: MeetingDecoder,
+    jobs: mpsc::Receiver<Job>,
+    pace: Arc<Pace>,
+) {
+    let mut board = Board::default();
+    for job in jobs {
+        if matches!(job, Job::Final(_)) {
+            state.update_live(|l| l.backlog = l.backlog.saturating_sub(1));
+        }
+        match board.apply(job, &decoder, &pace) {
+            Ok(true) => {
+                let rendered = transcript::render(&board.lines);
+                let _ = state.change(&key, |p| {
+                    p.transcript = rendered;
+                    Ok(())
+                });
+            }
+            Ok(false) => {}
+            Err(error) => state.update_live(|l| l.warning = Some(error.into())),
+        }
+        let lines = board.live();
+        state.update_live(|l| l.lines = lines);
+        pace.waiting.fetch_sub(1, Ordering::AcqRel);
     }
 }
 
@@ -300,12 +559,22 @@ pub fn run(app: &AppHandle, state: &Meetings, plan: &Plan) -> Result<()> {
         l.warning = warning.clone();
         l.mic_only = mic_only;
     });
-    let (send, chunks) = mpsc::channel();
+    let pace = Arc::new(Pace::default());
+    let (send, jobs) = mpsc::channel();
     let worker = {
-        let (state, key) = (state.clone(), key.to_owned());
-        std::thread::spawn(move || decode(state, key, decoder, chunks))
+        let (state, key, pace) = (state.clone(), key.to_owned(), pace.clone());
+        std::thread::spawn(move || decode(state, key, decoder, jobs, pace))
     };
-    let (mut me, mut them) = (Track::new(Who::Me), Track::new(Who::Them));
+    let queue = |job: Job| {
+        pace.waiting.fetch_add(1, Ordering::AcqRel);
+        if matches!(job, Job::Final(_)) {
+            state.update_live(|l| l.backlog += 1);
+        }
+        let _ = send.send(job);
+    };
+    let mut tracks = Tracks::new();
+    // When a provisional line was last sent for decoding.
+    let mut previewed = Instant::now();
     let mut recorded = Duration::ZERO;
     let mut tick = Instant::now();
     let mut saved = Instant::now();
@@ -330,12 +599,7 @@ pub fn run(app: &AppHandle, state: &Meetings, plan: &Plan) -> Result<()> {
             }
             if paused {
                 // Show what was said so far while notes are paused.
-                for track in [&mut me, &mut them] {
-                    if let Some(chunk) = track.take(true) {
-                        state.update_live(|l| l.backlog += 1);
-                        let _ = send.send(chunk);
-                    }
-                }
+                tracks.flush().into_iter().for_each(&queue);
             }
             heard = Instant::now();
             let phase = if paused { "paused" } else { "taking_notes" };
@@ -391,22 +655,24 @@ pub fn run(app: &AppHandle, state: &Meetings, plan: &Plan) -> Result<()> {
             break;
         }
         if mic.is_some() {
-            me.push(&mine, recorded);
+            tracks.me.push(&mine, recorded);
         }
         if remote.is_some() {
-            them.push(&theirs, recorded);
+            tracks.them.push(&theirs, recorded);
         }
-        for track in [&mut me, &mut them] {
-            if let Some(chunk) = track.take(false) {
-                state.update_live(|l| l.backlog += 1);
-                let _ = send.send(chunk);
+        // One provisional line at a time, and only while the decoder has nothing to save.
+        let look = pace.waiting.load(Ordering::Acquire) == 0 && previewed.elapsed() >= pace.gap();
+        for job in tracks.cut([mic.is_none(), remote.is_none()], look) {
+            if matches!(job, Job::Preview(_)) {
+                previewed = Instant::now();
             }
+            queue(job);
         }
         let ms = recorded.as_millis() as u64;
         state.update_live(|l| {
             l.elapsed_ms = ms;
-            l.me = me.level;
-            l.them = them.level;
+            l.me = tracks.me.level;
+            l.them = tracks.them.level;
         });
         if saved.elapsed() >= Duration::from_secs(5) {
             saved = Instant::now();
@@ -417,12 +683,7 @@ pub fn run(app: &AppHandle, state: &Meetings, plan: &Plan) -> Result<()> {
         }
     }
     drop((mic, remote));
-    for track in [&mut me, &mut them] {
-        if let Some(chunk) = track.take(true) {
-            state.update_live(|l| l.backlog += 1);
-            let _ = send.send(chunk);
-        }
-    }
+    tracks.flush().into_iter().for_each(&queue);
     drop(send);
     let ms = recorded.as_millis() as u64;
     let _ = state.change(key, |p| {
@@ -458,6 +719,338 @@ impl Meetings {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn tone(seconds: f32) -> Vec<f32> {
+        (0..(seconds * RATE as f32) as usize)
+            .map(|i| 0.3 * ((i as f32) * 0.07).sin())
+            .collect()
+    }
+    fn silence(seconds: f32) -> Vec<f32> {
+        vec![0.0; (seconds * RATE as f32) as usize]
+    }
+    fn at(who: Who, second: usize, text: &str) -> Line {
+        Line {
+            who,
+            start: second * RATE,
+            end: (second + 6) * RATE,
+            text: text.into(),
+        }
+    }
+    fn shown(board: &Board) -> Vec<(&'static str, String, String, bool)> {
+        board
+            .live()
+            .into_iter()
+            .map(|l| (l.who, l.time, l.text, l.soft))
+            .collect()
+    }
+    #[test]
+    fn a_provisional_line_waits_for_new_speech() {
+        let mut track = Track::new(Who::Me);
+        track.pcm = [silence(0.2), tone(0.3)].concat();
+        assert!(track.preview().is_none(), "too little audio to look at");
+        track.pcm.extend(tone(0.5));
+        let chunk = track.preview().expect("a second with speech in it");
+        assert_eq!(
+            (chunk.who, chunk.start, chunk.pcm.len()),
+            (Who::Me, 0, RATE)
+        );
+        assert!(track.preview().is_none(), "nothing new since the last look");
+        track.pcm.extend(silence(3.0));
+        assert!(track.preview().is_none(), "silence adds nothing to look at");
+        track.pcm.extend(tone(1.0));
+        let chunk = track.preview().expect("more speech");
+        assert_eq!(
+            (chunk.start, chunk.pcm.len()),
+            (0, RATE * 5),
+            "the whole stretch, from where it began"
+        );
+        track.pcm = silence(2.0);
+        track.previewed = 0;
+        assert!(track.preview().is_none(), "a quiet room is never decoded");
+    }
+    #[test]
+    fn a_cut_starts_the_next_provisional_line_and_takes_back_one_that_was_noise() {
+        let mut track = Track::new(Who::Them);
+        track.pcm = [silence(0.2), tone(0.8)].concat();
+        assert!(track.preview().is_some());
+        // The chunk that covers a provisional line is saved in its place, from the same start.
+        assert!(matches!(track.take(true), Some(Job::Final(chunk)) if chunk.start == 0));
+        assert_eq!(
+            (track.start, track.previewed, track.shown),
+            (RATE, 0, false)
+        );
+        // A silent stretch that showed nothing is skipped without a word to the decoder.
+        track.pcm = silence(1.0);
+        assert!(track.take(true).is_none());
+        // A steady hum can drown what first looked like speech. Its line is taken back.
+        track.pcm = [silence(0.2), tone(0.6)].concat();
+        assert!(track.preview().is_some());
+        track.pcm.extend(tone(10.0));
+        assert!(matches!(track.take(true), Some(Job::Clear(Who::Them))));
+        assert!(track.take(true).is_none(), "nothing is left to cut");
+    }
+    #[test]
+    fn the_call_is_looked_at_before_the_microphone() {
+        let who = |jobs: &[Job]| match jobs {
+            [Job::Preview(chunk)] => Some(chunk.who),
+            [] => None,
+            _ => panic!("one look at a time"),
+        };
+        let mut tracks = Tracks::new();
+        let said = [silence(0.2), tone(0.8)].concat();
+        tracks.me.pcm = said.clone();
+        tracks.them.pcm = said;
+        assert!(
+            tracks.cut([false, false], false).is_empty(),
+            "the decoder is busy"
+        );
+        assert_eq!(who(&tracks.cut([false, false], true)), Some(Who::Them));
+        // The call has nothing new, so the microphone can be told from it.
+        assert_eq!(who(&tracks.cut([false, false], true)), Some(Who::Me));
+        assert_eq!(who(&tracks.cut([false, false], true)), None);
+        // While the call is mid-word the microphone waits, even with more to show.
+        tracks.me.pcm.extend([silence(0.2), tone(0.8)].concat());
+        tracks.them.pcm.extend(tone(0.4));
+        assert_eq!(who(&tracks.cut([false, false], true)), None);
+        tracks.them.pcm.extend(tone(0.4));
+        assert_eq!(who(&tracks.cut([false, false], true)), Some(Who::Them));
+        // A finished chunk leaves no room for a look, and the call's goes to the decoder first.
+        let jobs = tracks.flush();
+        assert!(matches!(&jobs[..], [Job::Final(first), Job::Final(second)]
+                if first.who == Who::Them && second.who == Who::Me));
+        // A source that has stopped is decoded as it stands.
+        tracks.me.pcm = [silence(0.2), tone(0.8)].concat();
+        assert!(tracks.cut([false, false], false).is_empty());
+        assert!(
+            matches!(&tracks.cut([true, false], false)[..], [Job::Final(chunk)] if chunk.who == Who::Me)
+        );
+    }
+    #[test]
+    fn the_live_view_gets_the_newest_saved_lines_then_what_is_being_said() {
+        let mut board = Board::default();
+        // Chunks finish out of spoken order when two people talk at once.
+        for (second, text) in [(10, "Two."), (0, "One."), (30, "Four."), (20, "Three.")] {
+            board.settle(Who::Them, Some(at(Who::Them, second, text)));
+        }
+        board.soft[slot(Who::Me)] = Some(at(Who::Me, 41, "I think we should"));
+        assert_eq!(
+            shown(&board),
+            [
+                ("Them", "00:10".into(), "Two.".into(), false),
+                ("Them", "00:20".into(), "Three.".into(), false),
+                ("Them", "00:30".into(), "Four.".into(), false),
+                ("Me", "00:41".into(), "I think we should".into(), true),
+            ]
+        );
+        // The chunk that covers a provisional line takes its place.
+        board.settle(Who::Me, Some(at(Who::Me, 41, "I think we should wait.")));
+        assert_eq!(
+            shown(&board).last(),
+            Some(&(
+                "Me",
+                "00:41".into(),
+                "I think we should wait.".into(),
+                false
+            ))
+        );
+        // So does one with no words in it.
+        board.soft[slot(Who::Me)] = Some(at(Who::Me, 50, "Thank"));
+        board.settle(Who::Me, None);
+        assert!(shown(&board).iter().all(|line| !line.3));
+        assert_eq!(board.lines.len(), 5);
+    }
+    #[test]
+    fn lines_that_read_alike_in_the_transcript_are_numbered() {
+        let short = |who, start: usize, text: &str| Line {
+            who,
+            start,
+            end: start + RATE / 2,
+            text: text.into(),
+        };
+        let nth = |board: &Board| -> Vec<(&'static str, String, bool, usize)> {
+            board
+                .live()
+                .into_iter()
+                .map(|l| (l.who, l.time, l.soft, l.nth))
+                .collect()
+        };
+        let mut board = Board::default();
+        board.settle(Who::Them, Some(at(Who::Them, 65, "Go on.")));
+        // Notes were paused half a second into a sentence, and it went on in the same second.
+        board.settle(Who::Me, Some(short(Who::Me, 65 * RATE + RATE / 5, "So.")));
+        board.soft[slot(Who::Me)] = Some(short(Who::Me, 65 * RATE + RATE * 7 / 10, "The next"));
+        assert_eq!(
+            nth(&board),
+            [
+                // The other speaker's line at that second is a different line.
+                ("Them", "01:05".into(), false, 0),
+                ("Me", "01:05".into(), false, 0),
+                ("Me", "01:05".into(), true, 1),
+            ]
+        );
+        // Saved, it is still the second line that reads `[01:05] Me`.
+        board.settle(
+            Who::Me,
+            Some(short(Who::Me, 65 * RATE + RATE * 7 / 10, "The next thing.")),
+        );
+        assert_eq!(nth(&board).last(), Some(&("Me", "01:05".into(), false, 1)));
+        // A second later it is the only one.
+        board.soft[slot(Who::Me)] = Some(short(Who::Me, 66 * RATE + RATE / 2, "And"));
+        assert_eq!(nth(&board).last(), Some(&("Me", "01:06".into(), true, 0)));
+    }
+    #[test]
+    fn a_provisional_microphone_line_that_repeats_the_call_is_not_shown() {
+        let mut board = Board::default();
+        board.settle(
+            Who::Them,
+            Some(at(
+                Who::Them,
+                0,
+                "Can everyone see the quarterly roadmap slide?",
+            )),
+        );
+        board.soft[slot(Who::Me)] = Some(at(Who::Me, 1, "can everyone see the quarterly roadmap"));
+        assert!(shown(&board).iter().all(|line| !line.3));
+        // The other side may still be mid-sentence.
+        let mut board = Board::default();
+        board.soft[slot(Who::Them)] = Some(at(Who::Them, 0, "We should ship the beta on Friday"));
+        board.soft[slot(Who::Me)] = Some(at(Who::Me, 1, "we should ship the beta on friday"));
+        assert_eq!(
+            shown(&board),
+            [(
+                "Them",
+                "00:00".into(),
+                "We should ship the beta on Friday".into(),
+                true
+            )]
+        );
+        // A word or two of theirs is echo too, until the saved line says otherwise.
+        board.soft[slot(Who::Me)] = Some(at(Who::Me, 1, "Friday."));
+        assert_eq!(shown(&board).len(), 1);
+        // What the user says themselves stays.
+        board.soft[slot(Who::Me)] = Some(at(Who::Me, 1, "Sounds good, let's do that then"));
+        assert_eq!(shown(&board).len(), 2);
+        // The microphone's chunk can finish first. It is not saved just to be removed again.
+        board.settle(
+            Who::Me,
+            Some(at(Who::Me, 1, "we should ship the beta on friday")),
+        );
+        assert!(board.lines.is_empty());
+        board.settle(
+            Who::Me,
+            Some(at(Who::Me, 1, "Sounds good to me, let's do that.")),
+        );
+        assert_eq!(board.lines.len(), 1);
+    }
+    #[test]
+    fn provisional_lines_expect_the_language_last_heard() {
+        let mut board = Board::default();
+        assert_eq!(board.language(Who::Me), None);
+        board.heard[slot(Who::Them)] = Some("es");
+        assert_eq!(board.language(Who::Me), Some("es"));
+        board.heard[slot(Who::Me)] = Some("en");
+        assert_eq!(
+            (board.language(Who::Me), board.language(Who::Them)),
+            (Some("en"), Some("es"))
+        );
+    }
+    #[test]
+    fn a_slow_decoder_is_asked_for_fewer_provisional_lines() {
+        let pace = Pace::default();
+        assert_eq!(pace.gap(), PREVIEW_EVERY);
+        pace.took_ms.store(100, Ordering::Release);
+        assert_eq!(pace.gap(), PREVIEW_EVERY);
+        pace.took_ms.store(900, Ordering::Release);
+        assert_eq!(pace.gap(), Duration::from_millis(2700));
+    }
+    /// Replays a recording as a call that the microphone overhears from the speakers, and prints
+    /// what the live view shows as it goes. Run with `--ignored --nocapture`. `VYRRA_TEST_MODEL`
+    /// picks a model other than the default.
+    #[test]
+    #[ignore = "requires VYRRA_TEST_MODELS_DIR and VYRRA_TEST_WAV"]
+    fn live_lines_follow_a_recording() {
+        use crate::dictation::{audio::read_wav, catalog::DEFAULT_ID};
+        let var = |name: &str| std::env::var(name);
+        let folder = std::path::PathBuf::from(var("VYRRA_TEST_MODELS_DIR").unwrap());
+        let id = var("VYRRA_TEST_MODEL").unwrap_or_else(|_| DEFAULT_ID.into());
+        let decoder = MeetingDecoder::open(&id, &folder).unwrap();
+        let call = read_wav(std::path::Path::new(&var("VYRRA_TEST_WAV").unwrap())).unwrap();
+        let (pace, mut board, mut tracks) = (Pace::default(), Board::default(), Tracks::new());
+        // Recorded time of the last provisional look, and of the first line of each kind.
+        let (mut looked, mut first_soft, mut first_saved) = (Duration::ZERO, None, None);
+        let (mut looks, mut slowest, mut echoes) = (0, 0, 0);
+        let mut run = |jobs: Vec<Job>, at: Duration, board: &mut Board| {
+            for job in jobs {
+                let kind = match &job {
+                    Job::Final(_) => "saved",
+                    Job::Preview(_) => "look",
+                    Job::Clear(_) => "clear",
+                };
+                let saved = board.apply(job, &decoder, &pace).unwrap();
+                let took = pace.took_ms.load(Ordering::Acquire);
+                looks += usize::from(kind == "look");
+                slowest = slowest.max(took);
+                let view = board.live();
+                echoes += usize::from(view.iter().any(|l| l.who == "Me"));
+                if saved {
+                    first_saved.get_or_insert(at);
+                }
+                if view.iter().any(|l| l.soft) {
+                    first_soft.get_or_insert(at);
+                }
+                let tail: Vec<String> = view
+                    .iter()
+                    .rev()
+                    .take(2)
+                    .rev()
+                    .map(|l| {
+                        let mark = if l.soft { "~" } else { " " };
+                        format!("{mark}[{}] {}: {}", l.time, l.who, l.text)
+                    })
+                    .collect();
+                println!(
+                    "{:>5.1}s {kind:<5} {took:>4} ms  {}",
+                    at.as_secs_f32(),
+                    tail.join("  |  ")
+                );
+            }
+        };
+        for (i, heard) in call.chunks(RATE / 5).enumerate() {
+            let at = Duration::from_millis(200 * (i as u64 + 1));
+            tracks.them.push(heard, at);
+            let overheard: Vec<f32> = heard.iter().map(|s| s * 0.3).collect();
+            tracks.me.push(&overheard, at);
+            let jobs = tracks.cut([false, false], at - looked >= pace.gap());
+            if jobs.iter().any(|job| matches!(job, Job::Preview(_))) {
+                looked = at;
+            }
+            run(jobs, at, &mut board);
+        }
+        let end = Duration::from_secs_f64(call.len() as f64 / RATE as f64);
+        run(tracks.flush(), end, &mut board);
+        let transcript = transcript::render(&board.lines);
+        println!(
+            "{transcript}\n{looks} looks, slowest decode {slowest} ms, echo shown {echoes} times"
+        );
+        assert_eq!(
+            echoes, 0,
+            "the overheard call never shows as the user's words"
+        );
+        assert!(first_soft.expect("a provisional line") < first_saved.expect("a saved line"));
+        assert!(
+            board.live().iter().all(|l| !l.soft),
+            "nothing is left unsaved"
+        );
+        assert!(
+            board.lines.iter().all(|l| l.who == Who::Them),
+            "the echo is gone"
+        );
+        let words = transcript.to_lowercase();
+        assert!(
+            ["blue", "notebook", "friday"]
+                .iter()
+                .all(|w| words.contains(w))
+        );
+    }
     #[test]
     fn only_a_refusal_by_macos_points_to_the_privacy_setting() {
         // The note view offers the repair when a warning names the setting, so no other warning may.

@@ -15,7 +15,7 @@ import {
   X,
 } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
-import { Button, EmptyState, InlineNotice, PageHeader } from "../components/ui";
+import { Button, EmptyState, PageHeader } from "../components/ui";
 import { QuietIcon } from "../components/QuietIcon";
 import { MeetingNote } from "../components/MeetingNote";
 import { SystemAudioFix } from "../components/SystemAudioFix";
@@ -106,9 +106,7 @@ function AddMeeting({
           });
       }}
     >
-      <p className="text-sm leading-6 text-ink-soft">
-        Schedule notes ahead of time. Vyrra opens the call at its start and takes notes until it ends, or sends your self-hosted participant.
-      </p>
+      <p className="text-sm leading-6 text-ink-soft">Vyrra opens the call when it starts and takes notes until it ends.</p>
       <div className="flex items-center gap-2">
         {mac && (
           <Button
@@ -253,9 +251,9 @@ function SpeechSetup() {
       <p className="text-sm leading-6 text-ink-soft">
         {preparing
           ? state.model === "installing"
-            ? "Downloading the speech model. Notes can start as soon as it’s ready."
+            ? "Downloading the speech model…"
             : "Getting the speech model ready…"
-          : "First, download the on-device speech model (Whisper Base · 148 MB). Audio never leaves this Mac."}
+          : "One download first: Whisper Base · 148 MB. Audio stays on this Mac."}
       </p>
       <Button
         disabled={preparing}
@@ -311,9 +309,7 @@ function StartCard({ view, onStarted }: { view: MeetingView | undefined; onStart
     <section className="start-card" aria-label="Start notes">
       <div className="min-w-0 flex-1 space-y-1">
         <h2 className="text-base font-semibold text-ink">Take notes on any call</h2>
-        <p className="text-sm leading-6 text-ink-soft">
-          Vyrra transcribes your microphone and your Mac’s audio — Zoom, Meet, Teams, or anything else — then writes the notes when you’re done. Everything stays on this Mac.
-        </p>
+        <p className="text-sm leading-6 text-ink-soft">Transcribed live, on this Mac.</p>
       </div>
       <div className="shrink-0">
         {native && view && !view.ready ? (
@@ -341,23 +337,15 @@ function StartCard({ view, onStarted }: { view: MeetingView | undefined; onStart
       </div>
       {/* Said before the first note rather than after it, when a call has already gone unheard. */}
       {native && view?.ready && access === "not_granted" && (
-        <div className="basis-full">
-          <InlineNotice tone="warning" title="Vyrra can’t hear your Mac’s audio yet">
-            <p>
-              Notes would only include your microphone, not the other people on the call. Vyrra only uses the audio, never the screen.
-            </p>
-            <SystemAudioFix />
-          </InlineNotice>
-        </div>
+        <p className="quiet-warning basis-full" role="note">
+          <span>Only your microphone will be recorded.</span>
+          <SystemAudioFix />
+        </p>
       )}
       {native && view?.ready && access === "restart" && (
-        <div className="basis-full">
-          <InlineNotice tone="warning" title="Reopen Vyrra to hear your Mac’s audio">
-            <p>
-              System audio is switched on, but Vyrra has to restart to use it. Quit Vyrra and open it again before your next notes.
-            </p>
-          </InlineNotice>
-        </div>
+        <p className="quiet-warning basis-full" role="note">
+          <span>Reopen Vyrra to record system audio.</span>
+        </p>
       )}
       {error && (
         <p role="alert" className="basis-full text-sm text-ink-soft">
@@ -415,7 +403,7 @@ function ComingUp({ view }: { view: MeetingView }) {
         <div className="flex flex-wrap items-center gap-3 rounded-control border border-dashed border-line p-3">
           <CalendarDays size={16} className="text-ink-faint" aria-hidden="true" />
           <p className="flex-1 text-sm text-ink-soft">
-            {/Allow Calendar/.test(blocked) ? "See today’s meetings here and start notes in one click." : blocked}
+            {/Allow Calendar/.test(blocked) ? "Show today’s meetings here." : blocked}
           </p>
           {/Allow Calendar/.test(blocked) && (
             <>
@@ -437,7 +425,7 @@ function ComingUp({ view }: { view: MeetingView }) {
           Checking your calendar…
         </p>
       ) : soon.length === 0 ? (
-        <p className="text-sm text-ink-soft">Nothing else on your calendar in the next two days.</p>
+        <p className="text-sm text-ink-soft">Nothing coming up.</p>
       ) : (
         <ul className="vyrra-transcript-list">
           {soon.map((e) => {
@@ -506,7 +494,7 @@ function NotesList({ view }: { view: MeetingView }) {
       <EmptyState
         icon={<NotebookPen size={22} />}
         title="No notes yet"
-        description="When a meeting starts, press Start notes. Your notes, transcript and summary will appear here."
+        description="Press Start notes when a meeting begins."
       />
     );
   return (
@@ -593,12 +581,17 @@ export function MeetingsPage() {
           if (mounted) setError(message(e));
         });
     void read();
-    const timer = setInterval(() => {
+    // A hidden window skips the reads. It catches up the moment it is looked at again, so a note in
+    // progress never shows its live lines after a transcript that stopped minutes ago.
+    const visible = () => {
       if (document.visibilityState === "visible") void read();
-    }, busy ? 1000 : 3500);
+    };
+    const timer = setInterval(visible, busy ? 1000 : 3500);
+    document.addEventListener("visibilitychange", visible);
     return () => {
       mounted = false;
       clearInterval(timer);
+      document.removeEventListener("visibilitychange", visible);
     };
   }, [native, busy, key]);
   if (key) {

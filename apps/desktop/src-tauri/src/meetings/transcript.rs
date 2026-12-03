@@ -4,8 +4,13 @@ use std::collections::HashSet;
 pub const RATE: usize = 16_000;
 const FRAME: usize = 320; // 20 ms
 const PAUSE_FRAMES: usize = 15; // 300 ms
+/// A pause this long usually ends a sentence rather than a clause.
+const LONG_PAUSE_FRAMES: usize = 25; // 500 ms
 /// Decode at a natural pause once this much audio is waiting.
 pub const MIN_CHUNK: usize = RATE * 6;
+/// How long a chunk waits for a sentence to end before a shorter pause will do. Provisional
+/// lines show the words meanwhile, so the saved lines can wait and read as sentences.
+pub const PATIENT: usize = RATE * 12;
 /// Never hold more than this before decoding, so text keeps appearing during long monologues.
 pub const MAX_CHUNK: usize = RATE * 20;
 /// Mean-square energy of a 20 ms frame that the speech engine treats as possible speech.
@@ -56,8 +61,9 @@ pub fn has_speech(pcm: &[f32]) -> bool {
     voiced >= VOICED
 }
 
-/// Where the next chunk should end. Prefers the quietest 300 ms after [`MIN_CHUNK`] when it is
-/// a real pause, and always cuts by [`MAX_CHUNK`]. `None` means keep listening.
+/// Where the next chunk should end. After [`MIN_CHUNK`] it ends at the first pause long enough
+/// to close a sentence. After [`PATIENT`] the quietest 300 ms will do when it is a real pause,
+/// and it always ends by [`MAX_CHUNK`]. `None` means keep listening.
 pub fn split_point(pcm: &[f32]) -> Option<usize> {
     if pcm.len() < MIN_CHUNK {
         return None;
@@ -65,28 +71,33 @@ pub fn split_point(pcm: &[f32]) -> Option<usize> {
     let frames: Vec<f32> = pcm.chunks(FRAME).map(energy).collect();
     let first = MIN_CHUNK / FRAME;
     let last = frames.len().min(MAX_CHUNK / FRAME);
-    if last < first + PAUSE_FRAMES {
-        return None;
-    }
     let mut prefix = Vec::with_capacity(frames.len() + 1);
     prefix.push(0.0_f64);
     for e in &frames {
         prefix.push(prefix.last().unwrap() + f64::from(*e));
     }
     let mean = prefix[frames.len()] / frames.len() as f64;
-    let (quiet, at) = (first..=last - PAUSE_FRAMES)
-        .map(|i| {
-            (
-                (prefix[i + PAUSE_FRAMES] - prefix[i]) / PAUSE_FRAMES as f64,
-                i,
-            )
-        })
-        .fold(
-            (f64::MAX, first),
-            |best, w| if w.0 < best.0 { w } else { best },
-        );
-    let cut = ((at + PAUSE_FRAMES / 2) * FRAME).min(pcm.len());
-    let pause = quiet <= f64::from(SPEECH) || quiet <= mean * 0.15;
+    // The quietest stretch of `width` frames: where it would cut, and whether it is a real pause.
+    let quietest = |width: usize| {
+        if last < first + width {
+            return None;
+        }
+        let (quiet, at) = (first..=last - width)
+            .map(|i| ((prefix[i + width] - prefix[i]) / width as f64, i))
+            .fold(
+                (f64::MAX, first),
+                |best, w| if w.0 < best.0 { w } else { best },
+            );
+        let pause = quiet <= f64::from(SPEECH) || quiet <= mean * 0.15;
+        Some((((at + width / 2) * FRAME).min(pcm.len()), pause))
+    };
+    if let Some((cut, true)) = quietest(LONG_PAUSE_FRAMES) {
+        return Some(cut);
+    }
+    if pcm.len() < PATIENT {
+        return None;
+    }
+    let (cut, pause) = quietest(PAUSE_FRAMES)?;
     (pause || pcm.len() >= MAX_CHUNK).then_some(cut)
 }
 
@@ -148,6 +159,21 @@ pub fn clean(text: &str) -> Option<String> {
     }
     let out = out.split_whitespace().collect::<Vec<_>>().join(" ");
     without_filler(&out)
+}
+
+/// Cleans a provisional line. The audio behind it stops mid-sentence, where Whisper likes to
+/// finish with one of its sign-offs, so a trailing one is cut off too.
+pub fn clean_partial(text: &str) -> Option<String> {
+    let text = clean(text)?;
+    let mut words: Vec<&str> = text.split_whitespace().collect();
+    // The longest sign-off is seven words. A hyphenated one can sit in fewer.
+    while let Some(n) = (1..=words.len().min(7)).find(|n| {
+        let tail = comparable(&words[words.len() - n..].join(" "));
+        FILLER.contains(&tail.as_str())
+    }) {
+        words.truncate(words.len() - n);
+    }
+    (!words.is_empty()).then(|| words.join(" "))
 }
 
 /// Sentences Whisper writes over silence or noise, compared by [`comparable`].
@@ -298,12 +324,10 @@ fn words(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// A microphone line that repeats what the other side said at the same moment is speaker echo.
-fn is_echo(mine: &Line, others: &[&Line]) -> bool {
+/// How many of a microphone line's words the other side said at the same moment, out of how
+/// many it has.
+fn overheard(mine: &Line, others: &[&Line]) -> (usize, usize) {
     let me = words(&mine.text);
-    if me.len() < 3 {
-        return false;
-    }
     let slack = RATE * 2;
     let heard: HashSet<String> = others
         .iter()
@@ -312,11 +336,20 @@ fn is_echo(mine: &Line, others: &[&Line]) -> bool {
         })
         .flat_map(|o| words(&o.text))
         .collect();
-    if heard.is_empty() {
-        return false;
-    }
-    let shared = me.iter().filter(|w| heard.contains(*w)).count();
-    shared * 10 >= me.len() * 7
+    (me.iter().filter(|w| heard.contains(*w)).count(), me.len())
+}
+
+/// A microphone line that repeats what the other side said at the same moment is speaker echo.
+pub fn is_echo(mine: &Line, others: &[&Line]) -> bool {
+    let (shared, all) = overheard(mine, others);
+    all >= 3 && shared * 10 >= all * 7
+}
+
+/// The same for a provisional line, which also goes when it is a word or two the other side
+/// said. A real "Yes" spoken over theirs comes back with the saved line.
+pub fn is_soft_echo(mine: &Line, others: &[&Line]) -> bool {
+    let (shared, all) = overheard(mine, others);
+    is_echo(mine, others) || (all > 0 && shared == all)
 }
 
 /// Adds a decoded line and keeps the transcript free of microphone echoes of the other side.
@@ -484,6 +517,17 @@ mod tests {
         let cut = split_point(&speech).expect("a pause after six seconds");
         assert!((7 * RATE..=7 * RATE + RATE / 2).contains(&cut), "{cut}");
         assert_eq!(split_point(&tone(12.0, 0.3)), None);
+        // A breath between clauses doesn't end a chunk while its sentence may still finish.
+        let mut clause = tone(7.0, 0.3);
+        clause.extend(vec![0.0; RATE * 3 / 10]);
+        clause.extend(tone(2.0, 0.3));
+        assert_eq!(split_point(&clause), None);
+        clause.extend(tone(3.0, 0.3));
+        let cut = split_point(&clause).expect("a short pause, after waiting for a longer one");
+        assert!(
+            (7 * RATE..=7 * RATE + RATE * 3 / 10).contains(&cut),
+            "{cut}"
+        );
         let long = tone(20.5, 0.3);
         let cut = split_point(&long).expect("forced cut");
         assert!((MIN_CHUNK..=MAX_CHUNK).contains(&cut));
@@ -657,6 +701,55 @@ mod tests {
             tidy("[Speaker] Sam: Thank you."),
             "[Speaker] Sam: Thank you."
         );
+    }
+    #[test]
+    fn a_provisional_line_loses_the_sign_off_whisper_adds_to_unfinished_speech() {
+        assert_eq!(
+            clean_partial("Okay, we keep the app free and we'll see you in the next video."),
+            Some("Okay, we keep the app free and we'll".into())
+        );
+        assert_eq!(
+            clean_partial("So the plan is, thank you so much for watching!"),
+            Some("So the plan is,".into())
+        );
+        // One sign-off after another, and nothing else.
+        assert_eq!(
+            clean_partial("Please subscribe. Thanks for watching."),
+            None
+        );
+        assert_eq!(clean_partial("I'll see you in the next video"), None);
+        // Words that only resemble one stay, and so does everything a saved line keeps.
+        assert_eq!(
+            clean_partial("I watched the next video twice"),
+            Some("I watched the next video twice".into())
+        );
+        assert_eq!(
+            clean_partial("Okay, thank you."),
+            Some("Okay, thank you.".into())
+        );
+        assert_eq!(clean_partial(" [Music] "), None);
+    }
+    #[test]
+    fn a_provisional_line_is_echo_even_when_it_is_a_word_or_two() {
+        let at = |who, s: usize, text: &str| Line {
+            who,
+            start: s * RATE,
+            end: (s + 6) * RATE,
+            text: text.into(),
+        };
+        let theirs = at(Who::Them, 0, "Okay. Then let's talk about pricing.");
+        let said = |text: &str| at(Who::Me, 1, text);
+        assert!(is_soft_echo(&said("Okay."), &[&theirs]));
+        assert!(is_soft_echo(
+            &said("okay then let's talk about"),
+            &[&theirs]
+        ));
+        // A saved line that short is kept: it may be the user agreeing.
+        assert!(!is_echo(&said("Okay."), &[&theirs]));
+        assert!(!is_soft_echo(&said("Sure."), &[&theirs]));
+        assert!(!is_soft_echo(&said("Okay, sure."), &[&theirs]));
+        // Much later, the same word is the user's own.
+        assert!(!is_soft_echo(&at(Who::Me, 30, "Okay."), &[&theirs]));
     }
     #[test]
     fn sound_labels_are_not_speech() {

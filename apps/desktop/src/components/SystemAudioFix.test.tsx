@@ -18,21 +18,21 @@ describe("turning on system audio", () => {
     mockedInvoke.mockReset();
   });
 
-  it("asks macOS once, then shows the two steps only the user can take", async () => {
+  it("asks macOS once, then says in one line what only the user can do", async () => {
     mockedInvoke.mockResolvedValue(undefined);
     const user = userEvent.setup();
     render(<SystemAudioFix />);
 
     await user.click(screen.getByRole("button", { name: "Turn on system audio" }));
 
-    expect(await screen.findByText("Two steps left, in System Settings:")).toBeInTheDocument();
-    expect(screen.getByText(/Turn on Vyrra Desktop in the list at the top of the page that opened/)).toBeInTheDocument();
-    expect(screen.getByText(/Choose Quit & Reopen when macOS asks/)).toBeInTheDocument();
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      "In System Settings, turn on Vyrra Desktop, then choose Quit & Reopen. Not listed? Add it with +.",
+    );
     expect(screen.queryByText(/These notes end when Vyrra restarts/)).not.toBeInTheDocument();
     // The request is not repeated from here, because it clears Vyrra's entry before asking.
     expect(screen.queryByRole("button", { name: "Turn on system audio" })).not.toBeInTheDocument();
 
-    await user.click(screen.getByRole("button", { name: "Open System Settings again" }));
+    await user.click(screen.getByRole("button", { name: "Open Settings" }));
 
     expect(mockedInvoke).toHaveBeenLastCalledWith("meeting_open_settings", { pane: "screen" });
     expect(repairs()).toHaveLength(1);
@@ -56,7 +56,7 @@ describe("turning on system audio", () => {
     await user.click(screen.getByRole("button", { name: "Turn on system audio" }));
 
     expect(await screen.findByRole("alert")).toHaveTextContent("System Settings could not be opened.");
-    expect(screen.queryByText("Two steps left, in System Settings:")).not.toBeInTheDocument();
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Turn on system audio" })).toBeEnabled();
   });
 });

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
   ClipboardCopy,
@@ -15,13 +15,14 @@ import {
   X,
 } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
-import { Button, InlineNotice } from "./ui";
+import { Button } from "./ui";
 import { QuietIcon } from "./QuietIcon";
 import { NoteText } from "./NoteText";
 import { SystemAudioFix } from "./SystemAudioFix";
 import { message } from "../lib/dictation";
 import { formatSize, writer as writerModel, writerStatus } from "../lib/models";
 import {
+  afterRefusal,
   askMeeting,
   clock,
   duration,
@@ -36,13 +37,17 @@ import {
   stopNotes,
   systemAudioAdvice,
   transcriptTurns,
+  unsavedTurns,
   updateNote,
+  useLiveLines,
   useLiveNotes,
   useSystemAudioAccess,
   warningPane,
   writeNotes,
+  type LiveLine,
   type MeetingPlan,
   type MeetingView,
+  type TranscriptTurn,
 } from "../lib/meetings";
 
 const when = (ms: number) =>
@@ -55,38 +60,34 @@ const when = (ms: number) =>
   });
 
 /**
- * A capture warning, with the way out when the call’s audio is missing. `micOnly` is set while
- * these notes record the microphone alone, because a later warning can replace the one that says so.
+ * A capture warning as one quiet line, with the way out when the call’s audio is missing. `micOnly`
+ * is set while these notes record the microphone alone, because a later warning can replace the one
+ * that says so.
  */
 export function Warning({ text, live, micOnly }: { text: string; live: boolean; micOnly: boolean }) {
   const pane = warningPane(text);
   const access = useSystemAudioAccess(`${live} ${micOnly}`);
   const advice = systemAudioAdvice(access, micOnly || pane === "screen", live);
+  // The saved sentence explains the macOS setting at length. The page says it in a few words and
+  // keeps the rest for anyone who points at it.
+  const refused = pane === "screen";
+  const said = refused
+    ? [live ? "Mic only. The call’s audio isn’t being recorded." : "Mic only. The call’s audio wasn’t recorded.", afterRefusal(text)]
+        .filter(Boolean)
+        .join(" ")
+    : text;
   return (
-    <InlineNotice tone="warning" title="Heads up">
-      <p>{text}</p>
+    <p className="quiet-warning" role="note" title={refused ? text : undefined}>
+      <span>{said}</span>
       {advice === "repair" && <SystemAudioFix live={live} />}
-      {advice === "restart" && (
-        <p className="mt-2 text-ink">
-          System audio is switched on now, but Vyrra has to restart to use it. Quit and reopen Vyrra, then start new
-          notes to include everyone.
-        </p>
-      )}
-      {advice === "fixed" && (
-        <p className="mt-2 text-ink">
-          Since then, system audio has been switched on, so new notes will include everyone.
-        </p>
-      )}
+      {advice === "restart" && <span>Reopen Vyrra to record system audio.</span>}
+      {advice === "fixed" && <span>System audio is on now.</span>}
       {pane === "microphone" && (
-        <button
-          type="button"
-          className="mt-2 text-sm font-semibold text-ink underline underline-offset-4"
-          onClick={() => void openPrivacySettings(pane).catch(() => {})}
-        >
-          Open System Settings
+        <button type="button" className="quiet-link" onClick={() => void openPrivacySettings(pane).catch(() => {})}>
+          Open Settings
         </button>
       )}
-    </InlineNotice>
+    </p>
   );
 }
 
@@ -131,11 +132,7 @@ function MyNotes({ plan, live }: { plan: MeetingPlan; live: boolean }) {
         aria-labelledby="my-notes"
         className="notepad"
         autoFocus={live}
-        placeholder={
-          live
-            ? "Type anything you want to remember. Vyrra is listening and will turn the whole meeting into notes when you’re done."
-            : "Add your own notes…"
-        }
+        placeholder="Your notes…"
         value={text}
         onChange={(e) => {
           setText(e.target.value);
@@ -146,23 +143,40 @@ function MyNotes({ plan, live }: { plan: MeetingPlan; live: boolean }) {
   );
 }
 
-function Transcript({ plan, live }: { plan: MeetingPlan; live: boolean }) {
-  const turns = transcriptTurns(plan.transcript);
+function Turn({ turn, live = false, continues = false }: { turn: TranscriptTurn; live?: boolean; continues?: boolean }) {
+  return (
+    // Live lines are read out once they are saved, not every time their words change.
+    <div className="transcript-turn" data-mine={turn.mine} data-continues={continues || undefined} aria-hidden={live || undefined}>
+      {!continues && <p className="transcript-who">{turn.who || "Speaker"}</p>}
+      {turn.lines.map((line, i) => (
+        <p key={i} className="transcript-line" data-soft={line.soft || undefined}>
+          <span className="transcript-time">{line.time ?? ""}</span>
+          <span>{line.text}</span>
+        </p>
+      ))}
+    </div>
+  );
+}
+/** The saved transcript. It renders again when a line is saved, not each time the live lines under it change. */
+const SavedTurns = memo(function SavedTurns({ turns }: { turns: TranscriptTurn[] }) {
+  return turns.map((turn, i) => <Turn key={i} turn={turn} />);
+});
+
+/** The saved transcript, followed while notes run by the lines that are still being said. */
+export function Transcript({ plan, live, lines }: { plan: MeetingPlan; live: boolean; lines: LiveLine[] }) {
+  const turns = useMemo(() => transcriptTurns(plan.transcript), [plan.transcript]);
+  const unsaved = unsavedTurns(turns, lines);
   const scroller = useRef<HTMLDivElement>(null);
   // Follow new words only while the reader is at the bottom, so scrolling back to read isn't interrupted.
   const following = useRef(true);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = scroller.current;
     if (live && el && following.current) el.scrollTop = el.scrollHeight;
-  }, [plan.transcript, live]);
-  if (!turns.length)
+  }, [plan.transcript, live, lines]);
+  if (!turns.length && !unsaved.length)
     return (
       <p className="p-4 text-sm leading-6 text-ink-soft">
-        {live
-          ? "Listening… Words appear here a few seconds after they’re spoken."
-          : plan.phase === "processing"
-            ? "Finishing the transcript…"
-            : "No speech was captured."}
+        {live ? "Listening…" : plan.phase === "processing" ? "Finishing…" : "No speech captured."}
       </p>
     );
   return (
@@ -175,16 +189,9 @@ function Transcript({ plan, live }: { plan: MeetingPlan; live: boolean }) {
         following.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
       }}
     >
-      {turns.map((turn, i) => (
-        <div key={i} className="transcript-turn" data-mine={turn.mine}>
-          <p className="transcript-who">{turn.who || "Speaker"}</p>
-          {turn.lines.map((line, j) => (
-            <p key={j} className="transcript-line">
-              <span className="transcript-time">{line.time ?? ""}</span>
-              <span>{line.text}</span>
-            </p>
-          ))}
-        </div>
+      <SavedTurns turns={turns} />
+      {unsaved.map((turn, i) => (
+        <Turn key={i} turn={turn} live continues={i === 0 && turns.at(-1)?.who === turn.who} />
       ))}
     </div>
   );
@@ -197,17 +204,13 @@ function Ask({ plan, writer }: { plan: MeetingPlan; writer: boolean }) {
   const [error, setError] = useState("");
   if (!writer)
     return (
-      <p className="p-4 text-sm leading-6 text-ink-soft">
-        Download the on-device writing model to ask questions about this meeting.
-      </p>
+      <p className="p-4 text-sm leading-6 text-ink-soft">Asking needs the on-device writing model.</p>
     );
   return (
     <div className="flex h-full flex-col">
       <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-4">
         {!answers.length && !busy && (
-          <p className="text-sm leading-6 text-ink-soft">
-            Ask anything about this meeting — “What did we decide about pricing?” or “What do I need to do next?” Answers stay on this Mac.
-          </p>
+          <p className="text-sm leading-6 text-ink-soft">Ask anything about this meeting.</p>
         )}
         {answers.map((item, i) => (
           <div key={i} className="space-y-1">
@@ -218,7 +221,7 @@ function Ask({ plan, writer }: { plan: MeetingPlan; writer: boolean }) {
         {busy && (
           <p role="status" className="flex items-center gap-2 text-sm text-ink-soft">
             <LoaderCircle size={14} className="animate-spin" aria-hidden="true" />
-            Thinking on this Mac…
+            Thinking…
           </p>
         )}
         {error && (
@@ -304,9 +307,8 @@ function AiNotes({ plan, view, reload }: { plan: MeetingPlan; view: MeetingView;
       <section className="ai-card" aria-live="polite">
         <p className="flex items-center gap-2 text-sm font-medium text-ink">
           <LoaderCircle size={15} className="animate-spin" aria-hidden="true" />
-          Writing your notes on this Mac…
+          Writing notes…
         </p>
-        <p className="mt-1 text-sm text-ink-soft">This can take a minute for longer meetings. You can keep working.</p>
       </section>
     );
   if (plan.notes.trim())
@@ -337,7 +339,7 @@ function AiNotes({ plan, view, reload }: { plan: MeetingPlan; view: MeetingView;
             Get AI notes
           </h2>
           <p className="mt-1 text-sm leading-6 text-ink-soft">
-            Vyrra can write a summary, decisions and action items from this meeting, privately on this Mac. One-time download: {writerModel.name} · {formatSize(writerModel.bytes)}.
+            A summary, decisions and action items, written on this Mac. One download: {writerModel.name} · {formatSize(writerModel.bytes)}.
           </p>
         </div>
         <Button disabled={busy} onClick={() => void install()}>
@@ -355,7 +357,7 @@ function AiNotes({ plan, view, reload }: { plan: MeetingPlan; view: MeetingView;
   return (
     <section className="ai-card space-y-3">
       <p className="text-sm leading-6 text-ink-soft">
-        {plan.notesError ?? "AI notes haven’t been written for this meeting yet."}
+        {plan.notesError ?? "No AI notes yet."}
       </p>
       <Button variant="secondary" disabled={busy} onClick={() => void write()}>
         <Sparkles size={15} />
@@ -381,6 +383,7 @@ export function MeetingNote({
 }) {
   const live = useLiveNotes();
   const rec = live?.key === plan.key ? live : null;
+  const lines = useLiveLines(plan.key);
   const final = isFinal(plan.phase);
   const [titleDraft, setTitleDraft] = useState<string | null>(null);
   const [tab, setTab] = useState<"transcript" | "ask">("transcript");
@@ -415,9 +418,7 @@ export function MeetingNote({
         ? "Finishing transcript…"
         : rec.paused
           ? "Paused"
-          : rec.micOnly
-            ? "Taking notes (mic only)"
-            : "Taking notes"
+          : "Taking notes"
     : writing
       ? "Writing notes…"
       : final
@@ -426,8 +427,9 @@ export function MeetingNote({
           : phaseName(plan.phase)
         : phaseName(plan.phase);
   return (
-    <article className="mx-auto max-w-6xl space-y-5" aria-label={noteTitle(plan)}>
-      <div className="flex flex-wrap items-center justify-between gap-2">
+    <article className="mx-auto max-w-6xl" aria-label={noteTitle(plan)}>
+      {/* Pause and Stop stay in reach however far the notes scroll. */}
+      <div className="note-bar">
         <a href="#/meetings" className="model-route">
           <ArrowLeft size={14} aria-hidden="true" />
           Meetings
@@ -445,7 +447,7 @@ export function MeetingNote({
               </Button>
               <Button className="recorder-primary" disabled={busy} onClick={() => void act(stopNotes)}>
                 <Square size={13} fill="currentColor" />
-                Done
+                Stop
               </Button>
             </>
           ) : (
@@ -485,10 +487,10 @@ export function MeetingNote({
           )}
         </div>
       </div>
-      {/* The title and any warning sit in the notes column, so the transcript starts at the top and fits the window. */}
-      <div className="note-grid">
-        <div className="note-main min-w-0 space-y-5">
-          <header className="space-y-1.5">
+      {/* While notes run the transcript is the page: the wide column, or first in a single one. */}
+      <div className="note-grid" data-live={Boolean(rec)}>
+        <header className="note-head space-y-3">
+          <div className="space-y-1.5">
             <input
               aria-label="Meeting title"
               className="note-title"
@@ -512,10 +514,10 @@ export function MeetingNote({
               <span aria-hidden="true">·</span>
               <span>{when(plan.startedMs || plan.event.startMs)}</span>
             </p>
-          </header>
+          </div>
           {confirmDelete && (
             <div className="quiet-panel flex flex-wrap items-center gap-2 rounded-control border border-line bg-surface p-3">
-              <p className="flex-1 text-sm text-ink">Delete these notes and transcript from this Mac? This can’t be undone.</p>
+              <p className="flex-1 text-sm text-ink">Delete these notes and the transcript? This can’t be undone.</p>
               <Button
                 variant="danger"
                 disabled={busy}
@@ -537,6 +539,8 @@ export function MeetingNote({
               {notice}
             </p>
           )}
+        </header>
+        <div className="note-main min-w-0 space-y-5">
           <AiNotes plan={plan} view={view} reload={reload} />
           <MyNotes plan={plan} live={Boolean(rec)} />
         </div>
@@ -551,7 +555,7 @@ export function MeetingNote({
           </div>
           <div className="min-h-0 flex-1" role="tabpanel">
             {tab === "transcript" ? (
-              <Transcript plan={plan} live={Boolean(rec)} />
+              <Transcript plan={plan} live={Boolean(rec)} lines={lines} />
             ) : (
               <Ask plan={plan} writer={view.writer ?? false} />
             )}

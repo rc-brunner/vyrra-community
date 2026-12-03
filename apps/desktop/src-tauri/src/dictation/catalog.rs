@@ -245,9 +245,44 @@ pub(crate) struct MeetingDecoder {
     pub worker: Arc<std::sync::Mutex<()>>,
 }
 impl MeetingDecoder {
-    pub fn transcribe(&self, pcm: &[f32]) -> Result<String> {
+    /// Whether Whisper works out the language of every chunk itself.
+    pub fn detects_language(&self) -> bool {
+        self.options.language.is_none()
+    }
+    /// The text and the language it was decoded in. `hint` names the language to expect when the
+    /// user has left the choice to Whisper, which saves the detection on audio too short for it.
+    pub fn transcribe(
+        &self,
+        pcm: &[f32],
+        hint: Option<&'static str>,
+    ) -> Result<(String, Option<&'static str>)> {
         let _worker = self.worker.lock().unwrap_or_else(|e| e.into_inner());
-        engine::transcribe(&self.engine, pcm, &self.options)
+        match hint.filter(|_| self.detects_language()) {
+            Some(language) => {
+                let mut options = self.options.clone();
+                options.language = Some(language.into());
+                engine::transcribe_heard(&self.engine, pcm, &options)
+            }
+            None => engine::transcribe_heard(&self.engine, pcm, &self.options),
+        }
+    }
+}
+
+#[cfg(test)]
+impl MeetingDecoder {
+    /// A decoder over a model file in `folder`, for tests that listen to real speech.
+    pub(crate) fn open(id: &str, folder: &Path) -> Result<Self> {
+        let model = find(id)?;
+        let mut options = SpeechOptions::default();
+        if model.languages == 1 {
+            options.language = Some("en".into());
+        }
+        let file = folder.join(model.filename());
+        Ok(Self {
+            engine: Arc::new(engine::load_model(model, &file, |_, _| Ok(()))?),
+            options,
+            worker: Default::default(),
+        })
     }
 }
 
@@ -391,8 +426,9 @@ mod tests {
         assert!(reopened.catalog().active.is_none());
         assert!(
             pinned
-                .transcribe(&super::super::audio::read_wav(&wav).unwrap())
+                .transcribe(&super::super::audio::read_wav(&wav).unwrap(), None)
                 .unwrap()
+                .0
                 .to_lowercase()
                 .contains("blue")
         );

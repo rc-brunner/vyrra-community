@@ -5,7 +5,7 @@
 **[Download for Mac](https://github.com/rc-brunner/vyrra-community/releases/download/macos-v0.2.0/Vyrra-macOS-Apple-Silicon.zip)** (Apple silicon) · [iPhone](https://apps.apple.com/app/id6793320385) · [Android](https://github.com/rc-brunner/vyrra-community/releases/download/android-v0.1.0-alpha01/Vyrra-Android.apk) · [Linux](https://github.com/rc-brunner/vyrra-community/releases/tag/linux-v0.1.1)
 
 - **Dictate into other apps.** On a Mac, hold a shortcut, speak, and Vyrra types the text at your cursor. Whisper runs on your Mac. When an app can’t take the text, the transcript is there to copy. On Linux, copy transcripts from the library. On iPhone and Android, Vyrra is a voice keyboard.
-- **Meeting notes without a bot.** On a Mac, press **Start notes** during a Zoom, Google Meet, Teams or Slack call, or a call in your browser. Vyrra transcribes you and the other people on the call, and your own notes sit next to the transcript. Press **Done** for a summary, decisions and action items from an optional on-device writing model, then ask questions about the meeting.
+- **Meeting notes without a bot.** On a Mac, press **Start notes** during a Zoom, Google Meet, Teams or Slack call, or a call in your browser. Vyrra transcribes you and the other people on the call as they speak, and your own notes sit next to the transcript. Press **Stop** for a summary, decisions and action items from an optional on-device writing model, then ask questions about the meeting.
 - **No account, no subscription, no word limit.** Apache-2.0.
 - **One-click updates** on the Mac from 0.2.0.
 
@@ -40,7 +40,7 @@ Read how the Windows app handles audio, saved transcripts, model downloads and o
 
 ## Meetings and feedback
 
-On a Mac, choose **Start notes** to take notes on a call, with no bot to invite. Vyrra transcribes your microphone and your Mac’s audio as the call goes, and you type your own notes alongside. Choose **Done** and the local writing model drafts AI notes you can ask questions about. You can also open an accepted calendar call locally, or schedule a named participant on your own Attendee server. Choose a participant picture under **Settings → Meetings**. Core dictation stays free and uncapped. See the setup and platform limits in the [meeting guide](docs/meetings.md).
+On a Mac, choose **Start notes** to take notes on a call, with no bot to invite. Vyrra transcribes your microphone and your Mac’s audio as the call goes, and you type your own notes alongside. Choose **Stop** and the local writing model drafts AI notes you can ask questions about. You can also open an accepted calendar call locally, or schedule a named participant on your own Attendee server. Choose a participant picture under **Settings → Meetings**. Core dictation stays free and uncapped. See the setup and platform limits in the [meeting guide](docs/meetings.md).
 
 **Settings → Dictation** offers Studio latch, Classic, Soft click, Felt thud, Porcelain and Off, with a preview of both cues. Desktop panel sounds are optional. The iPhone sound picker is in Style and Profile.
 
