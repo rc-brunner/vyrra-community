@@ -355,6 +355,33 @@ describe("the live transcript", () => {
     expect(view.scrollTop).toBe(at);
   });
 
+  it("keeps following when the browser takes back a pixel after a window changed size", () => {
+    const { view, room, end, say, scrollTo } = running();
+    say("Shall we");
+    expect(view.scrollTop).toBe(end());
+
+    // Narrower and shorter, so the end is 50 further away. WebKit puts the view a pixel down with that.
+    const before = view.scrollTop;
+    room.wide = 390;
+    room.px = 250;
+    scrollTo(before + 1);
+    // A frame later it takes the pixel back, and the size no longer changes.
+    scrollTo(before);
+    expect(end() - view.scrollTop).toBe(50);
+    say("Shall we start");
+    expect(view.scrollTop).toBe(end());
+
+    // The pixel stays counted: a reader who scrolls a pixel at a time gets away with the second.
+    room.px = 200;
+    scrollTo(view.scrollTop);
+    scrollTo(view.scrollTop - 1);
+    scrollTo(view.scrollTop - 1);
+    const at = view.scrollTop;
+    expect(end() - at).toBe(52);
+    say("Shall we start?");
+    expect(view.scrollTop).toBe(at);
+  });
+
   it("keeps the same lines while only the clock moves", async () => {
     vi.useFakeTimers();
     let elapsedMs = 0;

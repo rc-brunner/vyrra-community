@@ -192,10 +192,16 @@ class Following extends PureComponent<{ on: boolean; children: ReactNode }> {
     if (!el) return;
     // A window that changes size wraps the lines anew, and the browser moves the view to keep its place.
     const resized = this.sized(el);
+    const top = el.scrollTop;
     // A line that gets shorter moves the view up too, but leaves it at the end.
-    if (el.scrollHeight - el.scrollTop - el.clientHeight < AT_END) this.following = true;
-    else if (el.scrollTop < this.top && !resized) this.following = false;
-    this.top = el.scrollTop;
+    if (el.scrollHeight - top - el.clientHeight < AT_END) this.following = true;
+    else if (top < this.top && !resized) {
+      // WebKit takes a pixel back a frame after it moved the view for a new size. A lone pixel up
+      // is not the reader's. It stays counted, so the next one adds to it.
+      if (this.top - top <= 1) return;
+      this.following = false;
+    }
+    this.top = top;
   };
 
   /** Takes in the view's size, and says whether it changed. */
