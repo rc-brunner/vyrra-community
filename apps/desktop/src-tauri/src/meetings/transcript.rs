@@ -149,7 +149,8 @@ pub fn render(lines: &[Line]) -> String {
         .join("\n")
 }
 
-/// Removes bracketed sound labels such as `[Music]` or `(silence)` that Whisper writes for non-speech.
+/// Removes what Whisper writes that nobody said: bracketed sound labels such as `[Music]` or
+/// `(silence)`, and the `>>` it puts where the speaker changes.
 pub fn clean(text: &str) -> Option<String> {
     let mut out = String::with_capacity(text.len());
     let mut depth = 0_i32;
@@ -162,7 +163,18 @@ pub fn clean(text: &str) -> Option<String> {
             _ => {}
         }
     }
-    let out = out.split_whitespace().collect::<Vec<_>>().join(" ");
+    let out = out
+        .split_whitespace()
+        .map(|word| {
+            if word.starts_with(">>") {
+                word.trim_start_matches('>')
+            } else {
+                word
+            }
+        })
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
     without_filler(&out)
 }
 
@@ -765,6 +777,20 @@ mod tests {
             Some("Hello there.".into())
         );
         assert_eq!(clock(RATE * 3725), "1:02:05");
+    }
+    #[test]
+    fn speaker_change_arrows_are_not_words() {
+        assert_eq!(
+            clean(">> Should we ask him? >> Right, I see."),
+            Some("Should we ask him? Right, I see.".into())
+        );
+        assert_eq!(clean(">>Hello there."), Some("Hello there.".into()));
+        assert_eq!(clean(">> >>>"), None);
+        // One sign alone is not Whisper's marker.
+        assert_eq!(clean("A > B."), Some("A > B.".into()));
+        assert_eq!(clean_partial(">> And then"), Some("And then".into()));
+        // A sign-off behind a marker is still a sign-off.
+        assert_eq!(clean(">> Thanks for watching!"), None);
     }
     #[test]
     fn plain_text_pieces_and_question_context() {

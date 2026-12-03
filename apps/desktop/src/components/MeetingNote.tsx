@@ -440,8 +440,8 @@ function AiNotes({ plan, view, reload }: { plan: MeetingPlan; view: MeetingView;
       {plan.notesError ? "Try again" : "Write AI notes"}
     </Button>
   );
-  // With nothing to say, the offer is the button alone.
-  if (!plan.notesError && !refused) return ask;
+  // With nothing to say, the offer is the button alone, no wider than its words.
+  if (!plan.notesError && !refused) return <div>{ask}</div>;
   return (
     <section className="ai-card space-y-3">
       {plan.notesError && <p className="text-sm leading-6 text-ink-soft">{plan.notesError}</p>}
