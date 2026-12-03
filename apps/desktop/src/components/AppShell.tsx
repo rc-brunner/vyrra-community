@@ -123,6 +123,36 @@ function MobileNavigation({
   );
 }
 
+/**
+ * Publishes the height of the narrow-window header as `--shell-top`, so a bar that sticks to the
+ * top of a page stops under the header instead of sliding behind it. The header is not shown in a
+ * wide window, where the height is 0.
+ */
+function useShellTop() {
+  const headerRef = useRef<HTMLElement>(null);
+
+  useEffect(() => {
+    const header = headerRef.current;
+    if (!header) return;
+
+    const root = document.documentElement;
+    const publish = () =>
+      root.style.setProperty("--shell-top", `${header.offsetHeight}px`);
+
+    publish();
+    if (typeof ResizeObserver === "undefined") return;
+
+    const observer = new ResizeObserver(publish);
+    observer.observe(header);
+    return () => {
+      observer.disconnect();
+      root.style.removeProperty("--shell-top");
+    };
+  }, []);
+
+  return headerRef;
+}
+
 export function AppShell({
   route,
   children,
@@ -130,6 +160,7 @@ export function AppShell({
   route: RouteId;
   children: ReactNode;
 }) {
+  const headerRef = useShellTop();
   const skipToContent = (event: MouseEvent<HTMLAnchorElement>) => {
     event.preventDefault();
     document.getElementById("main-content")?.focus();
@@ -162,7 +193,10 @@ export function AppShell({
       </aside>
 
       <div className="md:pl-[13rem]">
-        <header className="sticky top-0 z-20 border-b border-line bg-canvas/90 px-4 py-3 backdrop-blur-xl sm:px-6 md:hidden">
+        <header
+          ref={headerRef}
+          className="sticky top-0 z-20 border-b border-line bg-canvas/90 px-4 py-3 backdrop-blur-xl sm:px-6 md:hidden"
+        >
           <div className="mx-auto flex max-w-[92rem] items-center justify-between gap-4">
             <BrandMark compact />
             <StartNotes compact />

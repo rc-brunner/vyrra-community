@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { PureComponent, createRef, memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   ArrowLeft,
-  ClipboardCopy,
+  Copy,
   Download,
   ExternalLink,
   LoaderCircle,
@@ -15,12 +15,14 @@ import {
   X,
 } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
-import { Button, InlineNotice } from "./ui";
+import { Button } from "./ui";
 import { QuietIcon } from "./QuietIcon";
 import { NoteText } from "./NoteText";
+import { SystemAudioFix } from "./SystemAudioFix";
 import { message } from "../lib/dictation";
 import { formatSize, writer as writerModel, writerStatus } from "../lib/models";
 import {
+  afterRefusal,
   askMeeting,
   clock,
   duration,
@@ -29,15 +31,23 @@ import {
   noteText,
   noteTitle,
   openMeetingLink,
+  openPrivacySettings,
   pauseNotes,
   phaseName,
   stopNotes,
-  transcriptLines,
+  systemAudioAdvice,
+  transcriptTurns,
+  unsavedTurns,
   updateNote,
+  useLiveLines,
   useLiveNotes,
+  useSystemAudioAccess,
+  warningPane,
   writeNotes,
+  type LiveLine,
   type MeetingPlan,
   type MeetingView,
+  type TranscriptTurn,
 } from "../lib/meetings";
 
 const when = (ms: number) =>
@@ -49,27 +59,35 @@ const when = (ms: number) =>
     minute: "2-digit",
   });
 
-function settingsPane(text: string) {
-  if (/Screen & System Audio Recording/.test(text)) return "screen";
-  if (/Microphone/.test(text)) return "microphone";
-  return null;
-}
-
-function Warning({ text }: { text: string }) {
-  const pane = settingsPane(text);
+/**
+ * A capture warning as one quiet line, with the way out when the call’s audio is missing. `micOnly`
+ * is set while these notes record the microphone alone, because a later warning can replace the one
+ * that says so.
+ */
+export function Warning({ text, live, micOnly }: { text: string; live: boolean; micOnly: boolean }) {
+  const pane = warningPane(text);
+  const access = useSystemAudioAccess(`${live} ${micOnly}`);
+  const advice = systemAudioAdvice(access, micOnly || pane === "screen", live);
+  // The saved sentence explains the macOS setting at length. The page says it in a few words and
+  // keeps the rest for anyone who points at it.
+  const refused = pane === "screen";
+  const said = refused
+    ? [live ? "Mic only. The call’s audio isn’t being recorded." : "Mic only. The call’s audio wasn’t recorded.", afterRefusal(text)]
+        .filter(Boolean)
+        .join(" ")
+    : text;
   return (
-    <InlineNotice tone="warning" title="Heads up">
-      <p>{text}</p>
-      {pane && (
-        <button
-          type="button"
-          className="mt-2 text-sm font-semibold text-ink underline underline-offset-4"
-          onClick={() => void invoke("meeting_open_settings", { pane }).catch(() => {})}
-        >
-          Open System Settings
+    <p className="quiet-warning" role="note" title={refused ? text : undefined}>
+      <span>{said}</span>
+      {advice === "repair" && <SystemAudioFix live={live} />}
+      {advice === "restart" && <span>Reopen Vyrra to record system audio.</span>}
+      {advice === "fixed" && <span>System audio is on now.</span>}
+      {pane === "microphone" && (
+        <button type="button" className="quiet-link" onClick={() => void openPrivacySettings(pane).catch(() => {})}>
+          Open Settings
         </button>
       )}
-    </InlineNotice>
+    </p>
   );
 }
 
@@ -99,7 +117,7 @@ function MyNotes({ plan, live }: { plan: MeetingPlan; live: boolean }) {
     [plan.key],
   );
   return (
-    <section aria-labelledby="my-notes" className="space-y-2">
+    <section aria-labelledby="my-notes" className="my-notes space-y-2" data-live={live}>
       <div className="flex items-center justify-between">
         <h2 id="my-notes" className="note-section-title">
           My notes
@@ -114,11 +132,7 @@ function MyNotes({ plan, live }: { plan: MeetingPlan; live: boolean }) {
         aria-labelledby="my-notes"
         className="notepad"
         autoFocus={live}
-        placeholder={
-          live
-            ? "Type anything you want to remember. Vyrra is listening and will turn the whole meeting into notes when you’re done."
-            : "Add your own notes…"
-        }
+        placeholder="Your notes…"
         value={text}
         onChange={(e) => {
           setText(e.target.value);
@@ -129,37 +143,136 @@ function MyNotes({ plan, live }: { plan: MeetingPlan; live: boolean }) {
   );
 }
 
-function Transcript({ plan, live }: { plan: MeetingPlan; live: boolean }) {
-  const lines = transcriptLines(plan.transcript);
-  const end = useRef<HTMLDivElement>(null);
-  const count = lines.length;
-  useEffect(() => {
-    if (live) end.current?.scrollIntoView({ block: "end", behavior: "smooth" });
-  }, [count, live]);
-  if (!lines.length)
-    return (
-      <p className="p-4 text-sm leading-6 text-ink-soft">
-        {live
-          ? "Listening… Words appear here a few seconds after they’re spoken."
-          : plan.phase === "processing"
-            ? "Finishing the transcript…"
-            : "No speech was captured."}
-      </p>
-    );
+function Turn({ turn, live = false, continues = false }: { turn: TranscriptTurn; live?: boolean; continues?: boolean }) {
   return (
-    <div className="transcript-scroll" aria-live={live ? "polite" : "off"}>
-      {lines.map((line, i) => (
-        <div key={i} className="transcript-line" data-mine={line.mine}>
-          <div className="transcript-meta">
-            <span>{line.who || "Speaker"}</span>
-            {line.time && <span className="tabular-nums">{line.time}</span>}
-          </div>
-          <p>{line.text}</p>
-        </div>
+    // Live lines are read out once they are saved, not every time their words change.
+    <div className="transcript-turn" data-mine={turn.mine} data-continues={continues || undefined} aria-hidden={live || undefined}>
+      {!continues && <p className="transcript-who">{turn.who || "Speaker"}</p>}
+      {turn.lines.map((line, i) => (
+        <p key={i} className="transcript-line" data-soft={line.soft || undefined}>
+          <span className="transcript-time">{line.time ?? ""}</span>
+          <span>{line.text}</span>
+        </p>
       ))}
-      <div ref={end} />
     </div>
   );
+}
+/** The saved transcript. It renders again when a line is saved, not each time the live lines under it change. */
+const SavedTurns = memo(function SavedTurns({ turns }: { turns: TranscriptTurn[] }) {
+  return turns.map((turn, i) => <Turn key={i} turn={turn} />);
+});
+
+/** How near its end, in pixels, a view still counts as being there. */
+const AT_END = 8;
+
+/**
+ * The scrolling view of the transcript. While `on`, it keeps to its end as words arrive, until
+ * the reader scrolls up, and again once they are back at the end.
+ *
+ * A class, because React shows only a class the page as it is before a change. A scroll can
+ * show in the view before its event arrives. New words then move the end away, and how far
+ * from it the reader was can no longer be told.
+ *
+ * Pure, and handed the same children until a word changes, so it is drawn again for new words
+ * and not for the note's clock. A view put at its end three times a second can't be left by
+ * scrolling slowly.
+ */
+class Following extends PureComponent<{ on: boolean; children: ReactNode }> {
+  private view = createRef<HTMLDivElement>();
+  private following = true;
+  /** Where the view was when it was last looked at. A view that got shorter has not moved up. */
+  private top = 0;
+  /** How wide and how tall the view was when its size was last taken in. */
+  private width = 0;
+  private height = 0;
+
+  /** Takes in where the reader is: when they scroll, and before the page changes under them. */
+  private look = () => {
+    const el = this.view.current;
+    if (!el) return;
+    // A window that changes size wraps the lines anew, and the browser moves the view to keep its place.
+    const resized = this.sized(el);
+    const top = el.scrollTop;
+    // A line that gets shorter moves the view up too, but leaves it at the end.
+    if (el.scrollHeight - top - el.clientHeight < AT_END) this.following = true;
+    else if (top < this.top && !resized) {
+      // WebKit takes a pixel back a frame after it moved the view for a new size. A lone pixel up
+      // is not the reader's. It stays counted, so the next one adds to it.
+      if (this.top - top <= 1) return;
+      this.following = false;
+    }
+    this.top = top;
+  };
+
+  /** Takes in the view's size, and says whether it changed. */
+  private sized(el: HTMLDivElement) {
+    const changed = el.clientWidth !== this.width || el.clientHeight !== this.height;
+    this.width = el.clientWidth;
+    this.height = el.clientHeight;
+    return changed;
+  }
+
+  private keepUp() {
+    const el = this.view.current;
+    if (!el) return;
+    // New words change the view's size as well when they bring its scrollbar. No window did that.
+    this.sized(el);
+    if (!this.props.on || !this.following) return;
+    el.scrollTop = el.scrollHeight;
+    // The scroll that follows is measured from here, not from where the view was before.
+    this.top = el.scrollTop;
+  }
+
+  componentDidMount() {
+    this.keepUp();
+  }
+
+  getSnapshotBeforeUpdate() {
+    this.look();
+    return null;
+  }
+
+  componentDidUpdate() {
+    this.keepUp();
+  }
+
+  render() {
+    return (
+      <div
+        ref={this.view}
+        className="transcript-scroll"
+        aria-live={this.props.on ? "polite" : "off"}
+        onScroll={this.look}
+      >
+        {this.props.children}
+      </div>
+    );
+  }
+}
+
+/** The saved transcript, followed while notes run by the lines that are still being said. */
+export function Transcript({ plan, live, lines }: { plan: MeetingPlan; live: boolean; lines: LiveLine[] }) {
+  const turns = useMemo(() => transcriptTurns(plan.transcript), [plan.transcript]);
+  // The same words stay the same children, so the view isn't drawn again while only the clock moves.
+  const said = useMemo(() => {
+    const unsaved = unsavedTurns(turns, lines);
+    if (!turns.length && !unsaved.length) return null;
+    return (
+      <>
+        <SavedTurns turns={turns} />
+        {unsaved.map((turn, i) => (
+          <Turn key={i} turn={turn} live continues={i === 0 && turns.at(-1)?.who === turn.who} />
+        ))}
+      </>
+    );
+  }, [turns, lines]);
+  if (!said)
+    return (
+      <p className="p-4 text-sm leading-6 text-ink-soft">
+        {live ? "Listening…" : plan.phase === "processing" ? "Finishing…" : "No speech captured."}
+      </p>
+    );
+  return <Following on={live}>{said}</Following>;
 }
 
 function Ask({ plan, writer }: { plan: MeetingPlan; writer: boolean }) {
@@ -169,17 +282,13 @@ function Ask({ plan, writer }: { plan: MeetingPlan; writer: boolean }) {
   const [error, setError] = useState("");
   if (!writer)
     return (
-      <p className="p-4 text-sm leading-6 text-ink-soft">
-        Download the on-device writing model to ask questions about this meeting.
-      </p>
+      <p className="p-4 text-sm leading-6 text-ink-soft">Asking needs the on-device writing model.</p>
     );
   return (
     <div className="flex h-full flex-col">
       <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-4">
         {!answers.length && !busy && (
-          <p className="text-sm leading-6 text-ink-soft">
-            Ask anything about this meeting — “What did we decide about pricing?” or “What do I need to do next?” Answers stay on this Mac.
-          </p>
+          <p className="text-sm leading-6 text-ink-soft">Ask anything about this meeting.</p>
         )}
         {answers.map((item, i) => (
           <div key={i} className="space-y-1">
@@ -190,7 +299,7 @@ function Ask({ plan, writer }: { plan: MeetingPlan; writer: boolean }) {
         {busy && (
           <p role="status" className="flex items-center gap-2 text-sm text-ink-soft">
             <LoaderCircle size={14} className="animate-spin" aria-hidden="true" />
-            Thinking on this Mac…
+            Thinking…
           </p>
         )}
         {error && (
@@ -276,9 +385,8 @@ function AiNotes({ plan, view, reload }: { plan: MeetingPlan; view: MeetingView;
       <section className="ai-card" aria-live="polite">
         <p className="flex items-center gap-2 text-sm font-medium text-ink">
           <LoaderCircle size={15} className="animate-spin" aria-hidden="true" />
-          Writing your notes on this Mac…
+          Writing notes…
         </p>
-        <p className="mt-1 text-sm text-ink-soft">This can take a minute for longer meetings. You can keep working.</p>
       </section>
     );
   if (plan.notes.trim())
@@ -309,7 +417,7 @@ function AiNotes({ plan, view, reload }: { plan: MeetingPlan; view: MeetingView;
             Get AI notes
           </h2>
           <p className="mt-1 text-sm leading-6 text-ink-soft">
-            Vyrra can write a summary, decisions and action items from this meeting, privately on this Mac. One-time download: {writerModel.name} · {formatSize(writerModel.bytes)}.
+            A summary, decisions and action items, written on this Mac. One download: {writerModel.name} · {formatSize(writerModel.bytes)}.
           </p>
         </div>
         <Button disabled={busy} onClick={() => void install()}>
@@ -324,18 +432,23 @@ function AiNotes({ plan, view, reload }: { plan: MeetingPlan; view: MeetingView;
       </section>
     );
   if (!hasContent) return null;
+  // A failure the note keeps is told once, not again as the answer to this click.
+  const refused = error !== plan.notesError ? error : "";
+  const ask = (
+    <Button variant="secondary" disabled={busy} onClick={() => void write()}>
+      <Sparkles size={15} />
+      {plan.notesError ? "Try again" : "Write AI notes"}
+    </Button>
+  );
+  // With nothing to say, the offer is the button alone, no wider than its words.
+  if (!plan.notesError && !refused) return <div>{ask}</div>;
   return (
     <section className="ai-card space-y-3">
-      <p className="text-sm leading-6 text-ink-soft">
-        {plan.notesError ?? "AI notes haven’t been written for this meeting yet."}
-      </p>
-      <Button variant="secondary" disabled={busy} onClick={() => void write()}>
-        <Sparkles size={15} />
-        {plan.notesError ? "Try again" : "Write AI notes"}
-      </Button>
-      {error && (
+      {plan.notesError && <p className="text-sm leading-6 text-ink-soft">{plan.notesError}</p>}
+      {ask}
+      {refused && (
         <p role="alert" className="text-sm text-ink-soft">
-          {error}
+          {refused}
         </p>
       )}
     </section>
@@ -353,6 +466,7 @@ export function MeetingNote({
 }) {
   const live = useLiveNotes();
   const rec = live?.key === plan.key ? live : null;
+  const lines = useLiveLines(plan.key);
   const final = isFinal(plan.phase);
   const [titleDraft, setTitleDraft] = useState<string | null>(null);
   const [tab, setTab] = useState<"transcript" | "ask">("transcript");
@@ -396,8 +510,9 @@ export function MeetingNote({
           : phaseName(plan.phase)
         : phaseName(plan.phase);
   return (
-    <article className="mx-auto max-w-6xl space-y-5" aria-label={noteTitle(plan)}>
-      <div className="flex flex-wrap items-center justify-between gap-2">
+    <article className="mx-auto max-w-6xl" aria-label={noteTitle(plan)}>
+      {/* Pause and Stop stay in reach however far the notes scroll. */}
+      <div className="note-bar">
         <a href="#/meetings" className="model-route">
           <ArrowLeft size={14} aria-hidden="true" />
           Meetings
@@ -415,7 +530,7 @@ export function MeetingNote({
               </Button>
               <Button className="recorder-primary" disabled={busy} onClick={() => void act(stopNotes)}>
                 <Square size={13} fill="currentColor" />
-                Done
+                Stop
               </Button>
             </>
           ) : (
@@ -437,7 +552,7 @@ export function MeetingNote({
               {final && (
                 <>
                   <QuietIcon
-                    icon={ClipboardCopy}
+                    icon={Copy}
                     label="Copy notes"
                     onClick={() =>
                       void act(() => navigator.clipboard.writeText(noteText(plan)), "Copied to the clipboard.")
@@ -455,57 +570,60 @@ export function MeetingNote({
           )}
         </div>
       </div>
-      <header className="space-y-1.5">
-        <input
-          aria-label="Meeting title"
-          className="note-title"
-          value={titleDraft ?? plan.title ?? ""}
-          placeholder={plan.event.title || "Meeting notes"}
-          maxLength={200}
-          onChange={(e) => setTitleDraft(e.target.value)}
-          onBlur={saveTitle}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") e.currentTarget.blur();
-            if (e.key === "Escape") {
-              setTitleDraft(null);
-              e.currentTarget.blur();
-            }
-          }}
-        />
-        <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-ink-soft">
-          {rec && <span className="notes-dot" data-paused={rec.paused} aria-hidden="true" />}
-          <span role="status">{status}</span>
-          {rec && <span className="font-mono tabular-nums text-ink">{clock(rec.elapsedMs)}</span>}
-          <span aria-hidden="true">·</span>
-          <span>{when(plan.startedMs || plan.event.startMs)}</span>
-        </p>
-      </header>
-      {confirmDelete && (
-        <div className="quiet-panel flex flex-wrap items-center gap-2 rounded-control border border-line bg-surface p-3">
-          <p className="flex-1 text-sm text-ink">Delete these notes and transcript from this Mac? This can’t be undone.</p>
-          <Button
-            variant="danger"
-            disabled={busy}
-            onClick={() =>
-              void act(async () => {
-                await meetingAction(plan.key, "delete");
-                window.location.hash = "/meetings";
-              })
-            }
-          >
-            Delete
-          </Button>
-          <QuietIcon icon={X} label="Keep notes" onClick={() => setConfirmDelete(false)} />
-        </div>
-      )}
-      {warning && <Warning text={warning} />}
-      {notice && (
-        <p role="status" className="text-sm text-ink-soft">
-          {notice}
-        </p>
-      )}
-      <div className="note-grid">
-        <div className="min-w-0 space-y-5">
+      {/* While notes run the transcript is the page: the wide column, or first in a single one. */}
+      <div className="note-grid" data-live={Boolean(rec)}>
+        <header className="note-head space-y-3">
+          <div className="space-y-1.5">
+            <input
+              aria-label="Meeting title"
+              className="note-title"
+              value={titleDraft ?? plan.title ?? ""}
+              placeholder={plan.event.title || "Meeting notes"}
+              maxLength={200}
+              onChange={(e) => setTitleDraft(e.target.value)}
+              onBlur={saveTitle}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") e.currentTarget.blur();
+                if (e.key === "Escape") {
+                  setTitleDraft(null);
+                  e.currentTarget.blur();
+                }
+              }}
+            />
+            <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-ink-soft">
+              {rec && <span className="notes-dot" data-paused={rec.paused} data-warn={rec.micOnly} aria-hidden="true" />}
+              <span role="status">{status}</span>
+              {rec && <span className="font-mono tabular-nums text-ink">{clock(rec.elapsedMs)}</span>}
+              <span aria-hidden="true">·</span>
+              <span>{when(plan.startedMs || plan.event.startMs)}</span>
+            </p>
+          </div>
+          {confirmDelete && (
+            <div className="quiet-panel flex flex-wrap items-center gap-2 rounded-control border border-line bg-surface p-3">
+              <p className="flex-1 text-sm text-ink">Delete these notes and the transcript? This can’t be undone.</p>
+              <Button
+                variant="danger"
+                disabled={busy}
+                onClick={() =>
+                  void act(async () => {
+                    await meetingAction(plan.key, "delete");
+                    window.location.hash = "/meetings";
+                  })
+                }
+              >
+                Delete
+              </Button>
+              <QuietIcon icon={X} label="Keep notes" onClick={() => setConfirmDelete(false)} />
+            </div>
+          )}
+          {warning && <Warning text={warning} live={Boolean(rec)} micOnly={Boolean(rec?.micOnly)} />}
+          {notice && (
+            <p role="status" className="text-sm text-ink-soft">
+              {notice}
+            </p>
+          )}
+        </header>
+        <div className="note-main min-w-0 space-y-5">
           <AiNotes plan={plan} view={view} reload={reload} />
           <MyNotes plan={plan} live={Boolean(rec)} />
         </div>
@@ -520,7 +638,7 @@ export function MeetingNote({
           </div>
           <div className="min-h-0 flex-1" role="tabpanel">
             {tab === "transcript" ? (
-              <Transcript plan={plan} live={Boolean(rec)} />
+              <Transcript plan={plan} live={Boolean(rec)} lines={lines} />
             ) : (
               <Ask plan={plan} writer={view.writer ?? false} />
             )}

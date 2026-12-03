@@ -1,3 +1,4 @@
+import CoreGraphics
 import CoreMedia
 import Foundation
 import ScreenCaptureKit
@@ -8,13 +9,20 @@ private final class MeetingAudio: NSObject, SCStreamOutput, SCStreamDelegate {
     let lock = NSLock()
     var stream: SCStream?
     var failed = false
+    var refused = false
     var pcm: [Float] = []
     var phase = 0.0
     var sum = 0.0
     var count = 0
 
     func start(_ bundle: String) async throws {
-        let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false)
+        let content: SCShareableContent
+        do { content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false) } catch {
+            // macOS withholds this list from an app it refuses. Count any failure here as a refusal
+            // while macOS reports no access, in case a release reports it with another error.
+            refused = declined(error) || !CGPreflightScreenCaptureAccess()
+            throw error
+        }
         guard let display = content.displays.first else { throw CocoaError(.fileNoSuchFile) }
         let filter: SCContentFilter
         if bundle == "system" {
@@ -28,9 +36,10 @@ private final class MeetingAudio: NSObject, SCStreamOutput, SCStreamDelegate {
         config.capturesAudio = true; config.excludesCurrentProcessAudio = true; config.sampleRate = 48_000; config.channelCount = 1
         let capture = SCStream(filter: filter, configuration: config, delegate: self)
         try capture.addStreamOutput(self, type: .audio, sampleHandlerQueue: DispatchQueue(label: "com.vyrra.meeting.audio"))
-        try await capture.startCapture()
+        do { try await capture.startCapture() } catch { refused = declined(error); throw error }
         stream = capture
     }
+    private func declined(_ error: Error) -> Bool { (error as? SCStreamError)?.code == .userDeclined }
     func stream(_ stream: SCStream, didStopWithError error: Error) { lock.lock(); failed = true; lock.unlock() }
     func stream(_ stream: SCStream, didOutputSampleBuffer sample: CMSampleBuffer, of type: SCStreamOutputType) {
         guard type == .audio, sample.isValid, let description = sample.formatDescription,
@@ -53,13 +62,23 @@ private final class MeetingAudio: NSObject, SCStreamOutput, SCStreamDelegate {
         }
     }
 }
+// Sets `refused` when macOS, rather than a missing display or application, turned the capture down.
+// A refusal can arrive with no prompt and with the switch in System Settings still on, because macOS
+// keeps the permission against the signature of the copy that first asked for it. Once macOS has
+// listed what can be captured, a later failure counts only if ScreenCaptureKit calls it a refusal.
 @_cdecl("vyrra_meeting_audio_open")
-public func openAudio(_ bundle: UnsafePointer<CChar>) -> UnsafeMutableRawPointer? {
+public func openAudio(_ bundle: UnsafePointer<CChar>, _ refused: UnsafeMutablePointer<Bool>) -> UnsafeMutableRawPointer? {
     let id = String(cString: bundle), result = DispatchSemaphore(value: 0), audio = MeetingAudio()
-    Task { do { try await audio.start(id) } catch { audio.failed = true }; result.signal() }
+    Task {
+        do { try await audio.start(id) } catch { audio.failed = true }
+        result.signal()
+    }
     // The permission dialog belongs to the app. Keep this wait off the UI thread.
     result.wait()
-    return audio.failed ? nil : Unmanaged.passRetained(audio).toOpaque()
+    // The stream's delegate can mark a failure from its own queue. Read the outcome once.
+    audio.lock.lock(); let failed = audio.failed, declined = audio.refused; audio.lock.unlock()
+    refused.pointee = failed && declined
+    return failed ? nil : Unmanaged.passRetained(audio).toOpaque()
 }
 @_cdecl("vyrra_meeting_audio_read")
 public func readAudio(_ handle: UnsafeMutableRawPointer, _ dest: UnsafeMutablePointer<Float>, _ capacity: Int32) -> Int32 {

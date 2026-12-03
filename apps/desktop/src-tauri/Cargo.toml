@@ -1,6 +1,6 @@
 [package]
 name = "vyrra-desktop"
-version = "0.2.0"
+version = "0.2.1"
 description = "Vyrra Desktop native application shell"
 authors = ["Runner Concepts"]
 homepage = "https://vyrra.ai"
@@ -49,6 +49,11 @@ core-foundation = "=0.10.1"
 core-graphics = "=0.25.0"
 objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["libc", "NSPasteboard", "NSRunningApplication", "NSWorkspace"] }
 objc2-foundation = { version = "=0.3.2", default-features = false, features = ["NSArray"] }
+
+# Apple Silicon decodes speech on the GPU. It is several times faster there, which is what lets
+# live meeting text keep up with the voice.
+[target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
+whisper-rs = { version = "=0.16.0", features = ["metal"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows = { version = "=0.61.3", features = ["Win32_System_Com", "Win32_UI_Accessibility", "Win32_UI_Input_KeyboardAndMouse"] }

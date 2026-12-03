@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import ICAL from "ical.js";
 import { isNativeDesktop } from "./native";
@@ -33,6 +33,8 @@ export interface ParticipantProfile {
   server: string;
   source: string;
   image: string | null;
+  /** AI notes are written when a note ends, without being asked for. */
+  autoNotes?: boolean;
 }
 export interface MeetingView {
   profile: ParticipantProfile;
@@ -43,6 +45,17 @@ export interface MeetingView {
   writing?: string[];
   ready?: boolean;
   writer?: boolean;
+}
+/** A transcript line the live view shows before the saved transcript has it. */
+export interface LiveLine {
+  who: string;
+  /** Time into the recording, written as in the saved transcript. */
+  time: string;
+  text: string;
+  /** Still being said. The saved line for the same moment replaces it. */
+  soft: boolean;
+  /** How many saved lines of this speaker and time come before this one. Almost always 0. */
+  nth: number;
 }
 /** The capture in progress, shared by the sidebar, the note view and the floating pill. */
 export interface LiveNotes {
@@ -55,6 +68,10 @@ export interface LiveNotes {
   them: number;
   backlog: number;
   warning: string | null;
+  /** Only the microphone is being recorded: the call's audio could not be captured. */
+  micOnly: boolean;
+  /** The newest lines: the last few saved ones, then what each speaker is saying now. */
+  lines: LiveLine[];
 }
 export const meetings = () => invoke<MeetingView>("meeting_list");
 export const startNotes = (title?: string, event?: MeetingEvent) =>
@@ -65,12 +82,69 @@ export const stopNotes = () => invoke<void>("meeting_stop_active").finally(refre
 export const updateNote = (key: string, changes: { title?: string; mine?: string }) =>
   invoke<void>("meeting_update", { key, title: changes.title ?? null, mine: changes.mine ?? null });
 export const writeNotes = (key: string) => invoke<void>("meeting_summarize", { key });
+/** Chooses whether a note that ends gets AI notes without being asked. */
+export const setAutoNotes = (on: boolean) => invoke<void>("meeting_auto_notes", { on });
 export const askMeeting = (key: string, question: string) =>
   invoke<string>("meeting_ask", { key, question });
 export const upcomingMeetings = (prompt: boolean) =>
   invoke<MeetingEvent[]>("meeting_upcoming", { prompt });
 export const focusMeeting = (key: string | null) => invoke<void>("meeting_focus", { key });
 export const openMeetingLink = (url: string) => invoke<void>("meeting_open_link", { url });
+/** Has macOS ask again for system audio, then opens the setting. Clears a stale entry first. */
+export const repairSystemAudio = () => invoke<void>("meeting_repair_audio");
+export type PrivacyPane = "screen" | "microphone";
+export const openPrivacySettings = (pane: PrivacyPane) =>
+  invoke<void>("meeting_open_settings", { pane });
+/** The macOS privacy setting a capture warning is about, named in the warning itself. */
+export function warningPane(text: string): PrivacyPane | null {
+  if (text.includes("Screen & System Audio Recording")) return "screen";
+  if (text.includes("Microphone")) return "microphone";
+  return null;
+}
+/**
+ * Whether macOS lets Vyrra record the Mac’s audio. "restart" means macOS reports access that this
+ * copy can’t use yet: it was without it earlier, or macOS has just refused a capture, and a running
+ * app gets the access when it is reopened. "not_granted" also covers captures that macOS went on
+ * refusing after Vyrra was reopened.
+ */
+export type AudioAccess = "unsupported" | "not_granted" | "restart" | "granted";
+export const systemAudioAccess = (): Promise<AudioAccess> =>
+  isNativeDesktop() ? invoke<AudioAccess>("meeting_audio_access") : Promise.resolve("unsupported");
+/**
+ * What a note says about system audio. `about` is whether the note is missing the call’s audio.
+ * The repair clears Vyrra’s entry in System Settings, so it is offered only while Vyrra has no
+ * access. A finished note is told the problem is gone. A running one can’t pick the audio up.
+ */
+export function systemAudioAdvice(access: AudioAccess | null, about: boolean, live: boolean) {
+  if (!about) return null;
+  if (access === "not_granted") return "repair";
+  if (access === "restart") return "restart";
+  return access === "granted" && !live ? "fixed" : null;
+}
+/**
+ * macOS’s answer about system audio, or null until it has given one. Checked again whenever the
+ * window comes back to the front, which is when the user returns from System Settings, and
+ * whenever `after` changes, because a capture that starts or is refused changes the answer.
+ */
+export function useSystemAudioAccess(after: string) {
+  const [access, setAccess] = useState<AudioAccess | null>(null);
+  useEffect(() => {
+    let mounted = true;
+    const check = () =>
+      void systemAudioAccess()
+        .then((answer) => {
+          if (mounted) setAccess(answer);
+        })
+        .catch(() => {});
+    check();
+    window.addEventListener("focus", check);
+    return () => {
+      mounted = false;
+      window.removeEventListener("focus", check);
+    };
+  }, [after]);
+  return access;
+}
 export const meetingAction = (key: string, action: "stop" | "delete" | "refresh") =>
   invoke<void>("meeting_action", { key, action });
 
@@ -78,21 +152,41 @@ let live: LiveNotes | null = null;
 let liveTimer: ReturnType<typeof setTimeout> | undefined;
 let liveGeneration = 0;
 const liveListeners = new Set<() => void>();
+/**
+ * The last live lines of notes that have just stopped. They stay for a moment, so the final words
+ * don't blink out between the capture ending and the finished transcript arriving.
+ */
+let lingering: { key: string; lines: LiveLine[] } | null = null;
+let lingerTimer: ReturnType<typeof setTimeout> | undefined;
+function notifyLive() {
+  for (const notify of liveListeners) notify();
+}
 async function refreshLive() {
   if (!isNativeDesktop()) return;
   try {
     const next = await invoke<LiveNotes | null>("meeting_active");
     if (JSON.stringify(next) === JSON.stringify(live)) return;
+    // The clock moves on every read. The lines stay the same array until a word of them changes.
+    if (next && live && JSON.stringify(next.lines) === JSON.stringify(live.lines)) next.lines = live.lines;
+    if (live && live.key !== next?.key && live.lines.length) {
+      lingering = { key: live.key, lines: live.lines };
+      clearTimeout(lingerTimer);
+      lingerTimer = setTimeout(() => {
+        lingering = null;
+        notifyLive();
+      }, 1500);
+    }
     live = next;
   } catch {
     live = null;
   }
-  for (const notify of liveListeners) notify();
+  notifyLive();
 }
 async function pollLive(gate: number) {
   await refreshLive();
+  // Often enough that a provisional line reaches the page about as soon as it is decoded.
   if (liveListeners.size && gate === liveGeneration)
-    liveTimer = setTimeout(() => void pollLive(gate), live ? 500 : 1500);
+    liveTimer = setTimeout(() => void pollLive(gate), live ? 300 : 1500);
 }
 function subscribeLive(notify: () => void) {
   if (!isNativeDesktop()) return () => {};
@@ -109,6 +203,13 @@ function subscribeLive(notify: () => void) {
 /** Notes being taken right now, or null. */
 export function useLiveNotes() {
   return useSyncExternalStore(subscribeLive, () => live);
+}
+const noLines: LiveLine[] = [];
+/** The live lines of one note: those of its capture in progress, or the last ones of a capture that has just stopped. */
+export function useLiveLines(key: string) {
+  return useSyncExternalStore(subscribeLive, () =>
+    live?.key === key ? live.lines : lingering?.key === key ? lingering.lines : noLines,
+  );
 }
 
 export function noteTitle(plan: Pick<MeetingPlan, "title" | "event" | "adhoc">) {
@@ -127,16 +228,30 @@ export function duration(ms: number) {
   return minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
 }
 
+/** The short status of notes in progress, shared by the pill, the sidebar and the start card. */
+export function liveLabel(live: LiveNotes) {
+  if (live.phase === "opening") return "Starting…";
+  if (live.phase === "processing") return "Finishing…";
+  if (live.paused) return "Paused";
+  return live.micOnly ? "Mic only" : "Taking notes";
+}
+
 export interface TranscriptLine {
   time: string | null;
-  who: string;
   text: string;
+  /** Still being said, so its words may change. */
+  soft?: boolean;
+}
+/** Consecutive lines from one speaker. */
+export interface TranscriptTurn {
+  who: string;
   mine: boolean;
+  lines: TranscriptLine[];
 }
 const speakers: Record<string, string> = { Microphone: "Me", "Meeting audio": "Them" };
-/** Parses saved `[mm:ss] Me: text` lines and joins consecutive lines from the same speaker. */
-export function transcriptLines(text: string): TranscriptLine[] {
-  const out: TranscriptLine[] = [];
+/** Parses saved `[mm:ss] Me: text` lines into speaker turns. Each saved line stays its own paragraph. */
+export function transcriptTurns(text: string): TranscriptTurn[] {
+  const out: TranscriptTurn[] = [];
   for (const raw of text.split("\n")) {
     const line = raw.trim();
     if (!line) continue;
@@ -146,10 +261,43 @@ export function transcriptLines(text: string): TranscriptLine[] {
     const who = speakers[label] ?? label;
     const body = match?.[3] ?? line;
     const last = out.at(-1);
-    if (last && last.who === who) last.text += ` ${body}`;
-    else out.push({ time, who, text: body, mine: who === "Me" });
+    if (last && last.who === who) last.lines.push({ time, text: body });
+    else out.push({ who, mine: who === "Me", lines: [{ time, text: body }] });
   }
   return out;
+}
+
+/**
+ * The live lines the saved transcript doesn't hold yet, as the turns that follow it. A live line
+ * gives way to the saved line of the same speaker and time, so nothing shows twice and nothing
+ * goes missing while the saved transcript is a reload behind.
+ */
+export function unsavedTurns(saved: TranscriptTurn[], lines: LiveLine[]): TranscriptTurn[] {
+  // Live lines are never older than the newest saved ones, so those are all that need counting.
+  const have = new Map<string, number>();
+  for (const turn of saved.slice(-24))
+    for (const line of turn.lines) {
+      const at = `${turn.who} ${line.time}`;
+      have.set(at, (have.get(at) ?? 0) + 1);
+    }
+  const out: TranscriptTurn[] = [];
+  for (const { who, time, text, soft, nth } of lines) {
+    // The transcript holds this line once it has more lines of this speaker and time than come
+    // before it. Two such lines are rare: a pause can cut one short and start the next at once.
+    if ((have.get(`${who} ${time}`) ?? 0) > nth) continue;
+    const last = out.at(-1);
+    if (last && last.who === who) last.lines.push({ time, text, soft });
+    else out.push({ who, mine: who === "Me", lines: [{ time, text, soft }] });
+  }
+  return out;
+}
+/** What a capture warning says after the part about the macOS setting, such as why notes stopped. */
+export function afterRefusal(text: string) {
+  const setting = "Screen & System Audio Recording";
+  const at = text.indexOf(setting);
+  if (at < 0) return text;
+  const end = text.indexOf(".", at + setting.length);
+  return end < 0 ? "" : text.slice(end + 1).trim();
 }
 
 export type NoteBlock =

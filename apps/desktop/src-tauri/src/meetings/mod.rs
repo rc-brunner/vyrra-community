@@ -46,6 +46,8 @@ pub struct Profile {
     image: Option<String>,
     server: String,
     source: String,
+    /// Write AI notes when a meeting ends, without being asked for them.
+    auto_notes: bool,
 }
 impl Default for Profile {
     fn default() -> Self {
@@ -54,6 +56,7 @@ impl Default for Profile {
             image: None,
             server: String::new(),
             source: local::sources().first().map(|s| s.0).unwrap_or("").into(),
+            auto_notes: false,
         }
     }
 }
@@ -104,10 +107,28 @@ pub struct Live {
     them: f32,
     backlog: usize,
     warning: Option<String>,
+    /// Only the microphone is being recorded: the call's audio could not be captured.
+    mic_only: bool,
+    /// The newest transcript lines, ahead of the saved transcript the view reloads on its own
+    /// clock: the last few saved lines, then what each speaker is saying now.
+    lines: Vec<LiveLine>,
 }
-/// Transcript lines without timestamps, for the writing model.
+/// A transcript line as the live view shows it.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct LiveLine {
+    who: &'static str,
+    /// Time into the recording, written as in the saved transcript.
+    time: String,
+    text: String,
+    /// Still being said. The chunk that covers this audio replaces it with the saved line.
+    soft: bool,
+    /// How many saved lines of this speaker and time come before this one. The view counts the
+    /// same lines in its copy of the transcript to tell whether it already holds this one.
+    nth: usize,
+}
+/// Transcript lines without timestamps or invented filler, for the writing model.
 pub(crate) fn plain_transcript(text: &str) -> String {
-    transcript::plain(text).join("\n")
+    transcript::plain(&transcript::tidy(text)).join("\n")
 }
 pub(crate) fn split_record(lines: &[&str], limit: usize) -> Vec<String> {
     transcript::pieces(lines, limit)
@@ -278,7 +299,8 @@ impl Meetings {
         })
     }
     /// Writes notes from the transcript and the user's own notes. Automatic runs (`force` false)
-    /// happen once after a meeting ends; a failure is recorded instead of retried.
+    /// are for users who turned them on, and happen once after a meeting ends; a failure is
+    /// recorded instead of retried.
     fn notes(&self, app: &AppHandle, key: &str, force: bool) -> Result<()> {
         let db = store::read(&self.dir)?;
         let p = db
@@ -293,13 +315,19 @@ impl Meetings {
                 Ok(())
             };
         }
-        if !force
-            && (!p.notes.is_empty() || p.notes_error.is_some() || p.transcript.trim().is_empty())
-        {
+        if !force && !automatic(&db.profile, p) {
             return Ok(());
         }
         if p.transcript.trim().is_empty() && p.mine.trim().is_empty() {
             return Err("There is no transcript or note to work from yet.");
+        }
+        if substance(p) < NOTES_NEED {
+            // Nothing is recorded on the note, so it can be asked again once it holds more.
+            return if force {
+                Err("There is too little here to write notes from.")
+            } else {
+                Ok(())
+            };
         }
         let _writing = {
             let mut busy = self.writing.lock().unwrap_or_else(|p| p.into_inner());
@@ -444,8 +472,13 @@ impl Meetings {
         let (state, app) = (self.clone(), app.clone());
         std::thread::spawn(move || {
             let result = local::run(&app, &state, &plan);
+            let quitting = state.quit.load(Ordering::Acquire);
             let _ = state.change(&plan.key, |p| {
-                p.phase = if result.is_ok() { "ended" } else { "failed" }.into();
+                p.phase = match result {
+                    Ok(()) => closing_phase(p, quitting),
+                    Err(_) => "failed",
+                }
+                .into();
                 if let Err(error) = result {
                     p.error = Some(error.into());
                 }
@@ -456,8 +489,48 @@ impl Meetings {
             }
             *state.live.lock().unwrap_or_else(|p| p.into_inner()) = None;
             *state.active.lock().unwrap_or_else(|p| p.into_inner()) = None;
-            let _ = state.notes(&app, &plan.key, false);
+            // An app that is quitting has no time to write notes. They can be asked for later.
+            if !state.quit.load(Ordering::Acquire) {
+                let _ = state.notes(&app, &plan.key, false);
+            }
         });
+    }
+}
+/// The least a note must hold before AI notes are written from it, in letters and digits: about
+/// two short sentences. Given less, the writing model makes up the rest of a meeting.
+const NOTES_NEED: usize = 40;
+/// How much a note holds to write AI notes from: the letters and digits of what was said, without
+/// timestamps, speaker names and invented filler, and of what the user typed.
+fn substance(p: &Plan) -> usize {
+    let letters = |text: &str| text.chars().filter(|c| c.is_alphanumeric()).count();
+    plain_transcript(&p.transcript)
+        .lines()
+        .map(|line| letters(line.split_once(": ").map_or(line, |(_, said)| said)))
+        .sum::<usize>()
+        + letters(&p.mine)
+}
+/// Whether a note that ended gets AI notes without being asked: only for a user who wants every
+/// note summarized, and once. Not over notes that exist, after a failure or with no transcript.
+fn automatic(profile: &Profile, p: &Plan) -> bool {
+    profile.auto_notes
+        && p.notes.is_empty()
+        && p.notes_error.is_none()
+        && !p.transcript.trim().is_empty()
+}
+/// A note of the user's own that holds nothing: no words, none typed, no title.
+fn hollow(p: &Plan) -> bool {
+    p.adhoc
+        && [&p.transcript, &p.mine, &p.notes, &p.title]
+            .iter()
+            .all(|s| s.trim().is_empty())
+}
+/// How a capture that ran to its end is filed. One that quitting cut short before it held
+/// anything is left for the next launch to clear away, as if the app had been stopped cold.
+fn closing_phase(p: &Plan, quitting: bool) -> &'static str {
+    if quitting && hollow(p) {
+        "interrupted"
+    } else {
+        "ended"
     }
 }
 /// Captures that were running when Vyrra stopped are interrupted. macOS relaunches Vyrra when
@@ -474,19 +547,25 @@ fn recover(db: &mut store::Store) {
             p.phase = "interrupted".into();
         }
     }
-    db.plans.retain(|p| {
-        !(p.adhoc
-            && p.phase == "interrupted"
-            && [&p.transcript, &p.mine, &p.notes, &p.title]
-                .iter()
-                .all(|s| s.trim().is_empty()))
-    });
+    db.plans
+        .retain(|p| !(p.phase == "interrupted" && hollow(p)));
 }
 
 pub fn setup(app: &AppHandle) -> std::result::Result<(), Box<dyn std::error::Error>> {
     let state = Meetings::new(app.path().app_local_data_dir()?);
     let handle = app.clone();
     app.manage(state.clone());
+    #[cfg(target_os = "macos")]
+    {
+        let mark = state.dir.join("system-audio-refused");
+        ACCESS
+            .refused_before
+            .store(mark.exists(), Ordering::Relaxed);
+        let _ = REFUSED_MARK.set(mark);
+    }
+    // Note whether this launch begins without system-audio access. Access granted later in the
+    // launch then reads as needing Vyrra reopened, even when Meetings hasn't been opened yet.
+    let _ = meeting_audio_access();
     std::thread::spawn(move || {
         let Ok(_owner) = store::owner(&state.dir) else {
             return;
@@ -601,6 +680,7 @@ pub fn meeting_list(app: AppHandle, state: State<'_, Meetings>) -> Result<View> 
             .into_iter()
             .map(|mut plan| {
                 plan.identity = None;
+                plan.transcript = transcript::tidy(&plan.transcript);
                 plan
             })
             .collect(),
@@ -629,6 +709,14 @@ pub fn meeting_profile(
         d.profile.name = name.into();
         d.profile.server = server;
         d.profile.source = source;
+        Ok(())
+    })
+}
+/// Chooses whether a note that ends gets AI notes without being asked.
+#[tauri::command]
+pub fn meeting_auto_notes(state: State<'_, Meetings>, on: bool) -> Result<()> {
+    store::update(&state.dir, |d| {
+        d.profile.auto_notes = on;
         Ok(())
     })
 }
@@ -1003,7 +1091,8 @@ pub async fn meeting_ask(
         {
             return Err("There is nothing to ask about yet.");
         }
-        let context = transcript::context(&question, &p.mine, &p.notes, &p.transcript, 9_000);
+        let record = transcript::tidy(&p.transcript);
+        let context = transcript::context(&question, &p.mine, &p.notes, &record, 9_000);
         app.state::<crate::dictation::writing::Writing>()
             .meeting_answer(&question, &context)
     })
@@ -1065,9 +1154,271 @@ pub fn meeting_open_settings(pane: PrivacyPane) -> Result<()> {
     }
 }
 
+/// Asks macOS again for the access that system audio needs. macOS keeps this permission against
+/// the signature of the copy that first asked for it, so a copy signed differently is refused
+/// without a prompt while its switch still shows on, and switching it off and on changes nothing.
+/// Clearing Vyrra's own entry lets this copy ask afresh. The user then turns the new switch on.
+#[tauri::command]
+pub async fn meeting_repair_audio(app: AppHandle) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        let id = app.config().identifier.clone();
+        work(move || {
+            // Access that works, or that only waits for Vyrra to be reopened, is never cleared.
+            let cleared =
+                meeting_audio_access() != AudioAccess::NotGranted || clear_capture_entry(&id);
+            crate::native::request_screen_capture();
+            // macOS lists Vyrra a moment after the request. Open the pane once it is there.
+            std::thread::sleep(Duration::from_millis(700));
+            meeting_open_settings(PrivacyPane::Screen)?;
+            if cleared {
+                Ok(())
+            } else {
+                Err(
+                    "Vyrra couldn’t clear its old entry. In System Settings, select Vyrra Desktop under Screen & System Audio Recording and remove it with −. Add it again with +, turn it on, then quit and reopen Vyrra.",
+                )
+            }
+        })
+        .await
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = app;
+        Err("Open your system privacy settings to allow audio capture.")
+    }
+}
+/// Whether system audio can be recorded, for the notices shown before and during notes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub enum AudioAccess {
+    /// This platform has no such permission.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    Unsupported,
+    /// macOS reports no access, or went on refusing captures after Vyrra was reopened. The repair
+    /// applies.
+    NotGranted,
+    /// macOS reports access that this copy can't use yet. It was without it earlier in this launch,
+    /// or macOS has just refused a capture. A running app gets the access when it is reopened.
+    Restart,
+    Granted,
+}
+/// What this launch has learned about system-audio access beyond what macOS reports now.
+#[cfg(any(test, target_os = "macos"))]
+struct AccessEvidence {
+    /// macOS has reported no access since Vyrra opened, or since a capture last started.
+    without: AtomicBool,
+    /// How the latest system-audio capture went.
+    capture: std::sync::atomic::AtomicU8,
+    /// An earlier launch already had a capture refused while macOS reported access, and none has
+    /// started since. Reopening Vyrra has been tried.
+    refused_before: AtomicBool,
+}
+#[cfg(any(test, target_os = "macos"))]
+impl AccessEvidence {
+    const STARTED: u8 = 1;
+    /// Started although macOS reported no access, so its report can't be trusted in this launch.
+    const PROVEN: u8 = 2;
+    const REFUSED: u8 = 3;
+    const fn new() -> Self {
+        Self {
+            without: AtomicBool::new(false),
+            capture: std::sync::atomic::AtomicU8::new(0),
+            refused_before: AtomicBool::new(false),
+        }
+    }
+    /// Records what macOS did with a system-audio capture: let it start, or refused it. `granted`
+    /// is what macOS reported at that moment. True when it refused although it has reported access
+    /// ever since Vyrra opened, which is worth remembering for the next launch.
+    fn answered(&self, started: bool, granted: bool) -> bool {
+        let capture = match (started, granted) {
+            (true, true) => Self::STARTED,
+            (true, false) => Self::PROVEN,
+            (false, _) => Self::REFUSED,
+        };
+        // Stored first, so a reader never pairs the earlier outcome with the flags set below.
+        self.capture.store(capture, Ordering::Relaxed);
+        if started {
+            // The access has reached this copy, so the launch is no longer without it.
+            self.without.store(false, Ordering::Relaxed);
+            self.refused_before.store(false, Ordering::Relaxed);
+            return false;
+        }
+        if !granted {
+            self.without.store(true, Ordering::Relaxed);
+        }
+        !self.without.load(Ordering::Relaxed)
+    }
+    /// `granted` is what macOS reports now.
+    fn access(&self, granted: bool) -> AudioAccess {
+        if !granted {
+            self.without.store(true, Ordering::Relaxed);
+        }
+        let without = self.without.load(Ordering::Relaxed);
+        match self.capture.load(Ordering::Relaxed) {
+            // A capture started while macOS reported no access, so the capture is the better witness.
+            Self::PROVEN => AudioAccess::Granted,
+            _ if !granted => AudioAccess::NotGranted,
+            // Refused although macOS has reported access ever since Vyrra opened, and reopening
+            // Vyrra didn't cure it last time. The repair is offered.
+            Self::REFUSED if !without && self.refused_before.load(Ordering::Relaxed) => {
+                AudioAccess::NotGranted
+            }
+            // Access switched on during this launch doesn't reach a running app, and a first
+            // refusal while macOS reports access is treated the same way.
+            Self::REFUSED => AudioAccess::Restart,
+            _ if without => AudioAccess::Restart,
+            _ => AudioAccess::Granted,
+        }
+    }
+}
+#[cfg(target_os = "macos")]
+static ACCESS: AccessEvidence = AccessEvidence::new();
+/// Present while the last word on system audio is a refusal that came with macOS reporting access.
+#[cfg(target_os = "macos")]
+static REFUSED_MARK: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+#[cfg(target_os = "macos")]
+fn system_audio_answered(started: bool) {
+    let remember = ACCESS.answered(started, crate::native::screen_capture_granted());
+    let Some(mark) = REFUSED_MARK.get() else {
+        return;
+    };
+    if started {
+        let _ = std::fs::remove_file(mark);
+    } else if remember {
+        let _ = std::fs::write(mark, []);
+    }
+}
+#[tauri::command]
+pub fn meeting_audio_access() -> AudioAccess {
+    #[cfg(target_os = "macos")]
+    {
+        ACCESS.access(crate::native::screen_capture_granted())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        AudioAccess::Unsupported
+    }
+}
+/// Removes this app's Screen & System Audio Recording entry so macOS will take a fresh request.
+/// False when the entry may still be there. Nothing to remove counts as removed.
+#[cfg(target_os = "macos")]
+fn clear_capture_entry(id: &str) -> bool {
+    use std::{
+        process::{Command, Stdio},
+        time::Instant,
+    };
+    // Once per launch. A second press must not remove the entry macOS made after the first.
+    static CLEARED: AtomicBool = AtomicBool::new(false);
+    // macOS knows an unbundled development run as its terminal, so the entry under Vyrra's name
+    // belongs to an installed copy and is not this run's to remove.
+    let bundled = std::env::current_exe()
+        .is_ok_and(|exe| exe.to_string_lossy().contains(".app/Contents/MacOS/"));
+    if !bundled || CLEARED.load(Ordering::Relaxed) {
+        return true;
+    }
+    let Ok(mut reset) = Command::new("/usr/bin/tccutil")
+        .args(["reset", "ScreenCapture", id])
+        .env_clear()
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return false;
+    };
+    // It answers within a moment. One that hangs must not hold the button forever.
+    let until = Instant::now() + Duration::from_secs(5);
+    let cleared = loop {
+        match reset.try_wait() {
+            Ok(Some(status)) => break status.success(),
+            Ok(None) if Instant::now() < until => std::thread::sleep(Duration::from_millis(50)),
+            _ => {
+                let _ = reset.kill();
+                let _ = reset.wait();
+                break false;
+            }
+        }
+    };
+    if cleared {
+        CLEARED.store(true, Ordering::Relaxed);
+    }
+    cleared
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn access_granted_after_a_launch_went_without_it_needs_a_restart() {
+        let launch = AccessEvidence::new();
+        assert_eq!(launch.access(false), AudioAccess::NotGranted);
+        // The switch was turned on while Vyrra kept running.
+        assert_eq!(launch.access(true), AudioAccess::Restart);
+        assert!(!launch.answered(false, true));
+        assert_eq!(launch.access(true), AudioAccess::Restart);
+        // A capture that starts proves the access works.
+        assert!(!launch.answered(true, true));
+        assert_eq!(launch.access(true), AudioAccess::Granted);
+        assert_eq!(
+            serde_json::to_string(&AudioAccess::NotGranted).unwrap(),
+            "\"not_granted\""
+        );
+    }
+    #[test]
+    fn a_refusal_while_macos_reports_access_gets_the_repair_only_after_a_reopen_fails() {
+        // The switch may have been turned off and on in one visit to System Settings, so the
+        // first answer is to reopen Vyrra. The refusal is remembered for the next launch.
+        let launch = AccessEvidence::new();
+        assert_eq!(launch.access(true), AudioAccess::Granted);
+        assert!(launch.answered(false, true));
+        assert_eq!(launch.access(true), AudioAccess::Restart);
+
+        // Reopened, and refused again: reopening isn't the cure.
+        let reopened = AccessEvidence::new();
+        reopened.refused_before.store(true, Ordering::Relaxed);
+        assert_eq!(reopened.access(true), AudioAccess::Granted);
+        assert!(reopened.answered(false, true));
+        assert_eq!(reopened.access(true), AudioAccess::NotGranted);
+        // The repair cleared the entry and the user turned the new switch on.
+        assert_eq!(reopened.access(false), AudioAccess::NotGranted);
+        assert_eq!(reopened.access(true), AudioAccess::Restart);
+
+        // Reopened, and the capture starts: the earlier refusal is forgotten.
+        let cured = AccessEvidence::new();
+        cured.refused_before.store(true, Ordering::Relaxed);
+        assert!(!cured.answered(true, true));
+        assert_eq!(cured.access(true), AudioAccess::Granted);
+        assert!(cured.answered(false, true));
+        assert_eq!(cured.access(true), AudioAccess::Restart);
+    }
+    #[test]
+    fn a_capture_that_started_without_reported_access_outranks_the_report() {
+        let launch = AccessEvidence::new();
+        assert_eq!(launch.access(false), AudioAccess::NotGranted);
+        // macOS can go on reporting what it did when Vyrra opened.
+        assert!(!launch.answered(true, false));
+        assert_eq!(launch.access(false), AudioAccess::Granted);
+        assert_eq!(launch.access(true), AudioAccess::Granted);
+        assert!(!launch.answered(false, false));
+        assert_eq!(launch.access(false), AudioAccess::NotGranted);
+    }
+    #[test]
+    fn access_withdrawn_after_a_capture_started_is_reported() {
+        let launch = AccessEvidence::new();
+        assert!(!launch.answered(true, true));
+        assert_eq!(launch.access(true), AudioAccess::Granted);
+        // The switch was turned off while Vyrra kept running.
+        assert_eq!(launch.access(false), AudioAccess::NotGranted);
+        // And on again, which a running app doesn't pick up.
+        assert_eq!(launch.access(true), AudioAccess::Restart);
+    }
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_development_run_leaves_the_installed_copys_entry_alone() {
+        // The test binary is not inside an app bundle, so nothing is run and nothing is cleared.
+        assert!(clear_capture_entry("com.example.not-installed"));
+    }
     #[test]
     fn only_supported_meeting_urls_can_be_launched_and_stale_calls_are_rejected() {
         for u in [
@@ -1106,6 +1457,8 @@ mod tests {
         let db: store::Store = serde_json::from_str(old).unwrap();
         let p = &db.plans[0];
         assert!(!p.adhoc && p.title.is_empty() && p.mine.is_empty() && p.duration_ms == 0);
+        // A profile from before the setting existed leaves AI notes to be asked for.
+        assert!(!db.profile.auto_notes);
         assert_eq!(
             clean_title("Weekly\u{7}sync").unwrap_err(),
             "Use a title under 200 characters."
@@ -1143,6 +1496,16 @@ mod tests {
                 ("done", "ended")
             ]
         );
+        // Quitting ends a capture in an orderly way. One that held nothing yet is filed so the
+        // next launch clears it away too, while Stop keeps the note it was pressed on.
+        let filed = |key: &str, quitting: bool| {
+            let plan = db.plans.iter().find(|p| p.key == key).unwrap();
+            closing_phase(plan, quitting)
+        };
+        assert_eq!(filed("done", true), "interrupted");
+        assert_eq!(filed("done", false), "ended");
+        assert_eq!(filed("spoken", true), "ended");
+        assert_eq!(filed("scheduled", true), "ended");
     }
     #[test]
     fn updates_survive_restart_and_an_unreadable_store_is_preserved() {
@@ -1154,6 +1517,19 @@ mod tests {
         })
         .unwrap();
         assert_eq!(store::read(path).unwrap().profile.name, "Nova");
+        assert!(!store::read(path).unwrap().profile.auto_notes);
+        store::update(path, |db| {
+            db.profile.auto_notes = true;
+            Ok(())
+        })
+        .unwrap();
+        let kept = store::read(path).unwrap().profile;
+        assert!(kept.auto_notes && kept.name == "Nova");
+        assert!(
+            std::fs::read_to_string(path.join("meetings-v1.json"))
+                .unwrap()
+                .contains(r#""autoNotes":true"#)
+        );
         let lock = store::owner(path).unwrap();
         assert!(store::owner(path).is_err());
         drop(lock);
@@ -1170,5 +1546,54 @@ mod tests {
             std::fs::read_to_string(path.join("meetings-v1.json")).unwrap(),
             "broken"
         );
+    }
+    #[test]
+    fn ai_notes_wait_to_be_asked_for_and_need_something_to_go_on() {
+        let plan = |transcript: &str, mine: &str, notes: &str, failed: bool| -> Plan {
+            serde_json::from_value(serde_json::json!({
+                "key": "k",
+                "event": {"uid": "note:1", "title": "", "url": "", "startMs": 1, "endMs": 0},
+                "mode": "local", "phase": "ended", "source": "system", "server": "", "remote": null,
+                "transcript": transcript, "notes": notes, "error": null, "adhoc": true, "mine": mine,
+                "notesError": failed.then_some("The writing model stopped."),
+            }))
+            .unwrap()
+        };
+        let spoken = "[00:01] Me: We agreed to ship the update on Friday.";
+        let on = Profile {
+            auto_notes: true,
+            ..Profile::default()
+        };
+        // Notes wait to be asked for, unless the user wants every note summarized.
+        assert!(!automatic(
+            &Profile::default(),
+            &plan(spoken, "", "", false)
+        ));
+        assert!(automatic(&on, &plan(spoken, "", "", false)));
+        // Then they are written once: not over notes, after a failure or from no transcript.
+        assert!(!automatic(&on, &plan(spoken, "", "## Summary", false)));
+        assert!(!automatic(&on, &plan(spoken, "", "", true)));
+        assert!(!automatic(&on, &plan(" ", "Typed by hand.", "", false)));
+
+        // What a note holds counts without timestamps and speakers, in any script, and with
+        // what the user typed.
+        assert_eq!(substance(&plan("[00:00] Me: Hello.", "", "", false)), 5);
+        assert_eq!(substance(&plan(spoken, "", "", false)), 31);
+        assert_eq!(substance(&plan(spoken, "Ask Ana: 2 quotes", "", false)), 44);
+        assert_eq!(
+            substance(&plan("[00:03] Them: 我们周五发布更新。", "", "", false)),
+            8
+        );
+        assert_eq!(substance(&plan("", " \n ", "", false)), 0);
+        // Filler the speech model invents over silence is not something to go on.
+        assert_eq!(substance(&plan("[00:04] Me: Thank you.", "", "", false)), 0);
+
+        // A word or a single short sentence is not a meeting. Two sentences are enough.
+        assert!(substance(&plan("[00:00] Me: Hello.", "", "", false)) < NOTES_NEED);
+        let asked = "[00:01] Me: Can you send the contract to Dana by Monday?";
+        assert!(substance(&plan(asked, "", "", false)) < NOTES_NEED);
+        let answered =
+            format!("{asked}\n[00:06] Them: Yes, and I will book the venue for the ninth.");
+        assert!(substance(&plan(&answered, "", "", false)) >= NOTES_NEED);
     }
 }

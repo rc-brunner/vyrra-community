@@ -16,7 +16,7 @@ Each update archive is signed with the project's update key. The app holds the m
 
 ## Upgrading from 0.1
 
-Versions before 0.2.0 can't update themselves. Download 0.2.0 once from [Releases](https://github.com/rc-brunner/vyrra-community/releases), quit Vyrra and replace the app in Applications. After that, updates take one click.
+Versions before 0.2.0 can't update themselves. Download the current version once from [Releases](https://github.com/rc-brunner/vyrra-community/releases), quit Vyrra and replace the app in Applications. After that, updates take one click.
 
 ## Other platforms
 

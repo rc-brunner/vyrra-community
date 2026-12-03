@@ -1,7 +1,9 @@
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::Path;
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard, Once, TryLockError};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -12,6 +14,110 @@ use super::catalog::{SpeechModel, Stage};
 const DAMAGED: &str =
     "The speech model failed its integrity check. Download it again or import the matching file.";
 pub type Result<T> = std::result::Result<T, &'static str>;
+
+/// Held by what runs whisper.cpp: loading a model, every decode from its first check to its
+/// last line, and freeing a model that setup replaced or did not keep. Whisper frees its GPU
+/// device as the process exits, and work on it then crashes the app on its way out. [`retire`]
+/// takes this for good first. Left outside: reading a language's name, and freeing a model
+/// that was removed by hand or that a note kept after it was replaced.
+static WHISPER: Mutex<()> = Mutex::new(());
+/// Set when the process is on its way out and whisper.cpp was still at work.
+static LEAVING: AtomicBool = AtomicBool::new(false);
+/// How long a decode that was told to stop gets to reach its next step.
+const LAST_STEP: Duration = Duration::from_secs(2);
+
+/// Waits its turn to run whisper.cpp. Nothing new starts once the process is leaving: whoever
+/// asks then, or was already waiting here when the exit began, gives the turn back unused.
+fn whisper() -> MutexGuard<'static, ()> {
+    let turn = WHISPER.lock().unwrap_or_else(|e| e.into_inner());
+    if LEAVING.load(Ordering::Acquire) {
+        drop(turn);
+        wait_out();
+    }
+    turn
+}
+
+/// Where work that the exit cut off waits for the process to end.
+fn wait_out() -> ! {
+    loop {
+        std::thread::park();
+    }
+}
+
+/// Whisper asks this between the steps of a decode. `true` stops it there.
+unsafe extern "C" fn leaving(_: *mut std::ffi::c_void) -> bool {
+    LEAVING.load(Ordering::Acquire)
+}
+
+/// Takes [`WHISPER`] for good if it comes free by `deadline`.
+fn hold(deadline: Instant) -> bool {
+    loop {
+        match WHISPER.try_lock() {
+            Ok(held) => std::mem::forget(held),
+            Err(TryLockError::Poisoned(held)) => std::mem::forget(held.into_inner()),
+            Err(TryLockError::WouldBlock) if Instant::now() >= deadline => return false,
+            Err(TryLockError::WouldBlock) => {
+                std::thread::sleep(Duration::from_millis(10));
+                continue;
+            }
+        }
+        return true;
+    }
+}
+
+/// Call first thing, before another thread exists or a model loads.
+///
+/// On macOS 15 and later whisper.cpp wires its GPU memory with Metal residency sets, and frees
+/// its Metal device from a static destructor that asserts every set is gone. A model stays
+/// loaded for as long as the app runs, so that assertion would abort the app each time it
+/// quits. Without the sets the memory is paged like any other, as it is on macOS 14.
+pub fn prepare() {
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    // SAFETY: nothing else is running yet that could read or write the environment.
+    unsafe {
+        std::env::set_var("GGML_METAL_NO_RESIDENCY", "1");
+    }
+}
+
+/// Keeps whisper.cpp unused from here on, for when the process is about to end. Work in
+/// progress has until `deadline` to finish. After that the decode under way is stopped at its
+/// next step, and whatever was waiting behind it never starts. If that step outlasts
+/// [`LAST_STEP`] too, the process ends here, without the teardown such work can't survive
+/// and without whatever the caller had left to do.
+pub fn retire(deadline: Instant) {
+    leave(deadline, LAST_STEP, 0);
+}
+
+/// [`retire`], with the wait for the last step, and the status of a process that has to end
+/// on the spot, left to the caller. A test reaches that end with them and tells it apart.
+pub(super) fn leave(deadline: Instant, last_step: Duration, status: i32) {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        if hold(deadline) {
+            return;
+        }
+        LEAVING.store(true, Ordering::Release);
+        if !hold(Instant::now() + last_step) {
+            end_now(status);
+        }
+    });
+}
+
+/// Ends the process without running what the C and C++ runtimes keep for an exit. Whisper's
+/// own teardown is among that, and it crashes under work that is still running.
+fn end_now(status: i32) -> ! {
+    unsafe extern "C" {
+        fn _exit(status: std::ffi::c_int) -> !;
+    }
+    // SAFETY: `_exit` takes a number and does not come back.
+    unsafe { _exit(status) }
+}
+
+/// Frees a model nothing uses any more, in its turn like the rest of whisper.cpp's work.
+pub fn discard<T>(model: T) {
+    let _turn = whisper();
+    drop(model);
+}
 
 pub fn load_model(
     model: &SpeechModel,
@@ -49,7 +155,9 @@ pub fn load_model(
     // Decode exactly the bytes checked above. Disable Whisper's default transcript logging.
     whisper_rs::install_logging_hooks();
     let mut options = WhisperContextParameters::default();
-    options.use_gpu(false);
+    // Metal is compiled in on Apple Silicon only. Whisper falls back to the CPU if it can't start.
+    options.use_gpu(cfg!(all(target_os = "macos", target_arch = "aarch64")));
+    let _turn = whisper();
     WhisperContext::new_from_buffer_with_params(&bytes, options)
         .map_err(|_| "The local speech engine could not load this model. Try a smaller model.")
 }
@@ -99,9 +207,15 @@ pub fn install_model(
     }
     file.flush().map_err(|_| "The model could not be saved.")?;
     let context = load_model(model, file.path(), &mut progress)?;
-    progress(Stage::Verifying, received)?;
-    file.persist(path)
-        .map_err(|_| "The verified model could not be installed.")?;
+    let installed = progress(Stage::Verifying, received).and_then(|()| {
+        file.persist(path)
+            .map_err(|_| "The verified model could not be installed.")
+    });
+    if let Err(error) = installed {
+        // Setup was canceled while the model loaded, or its file could not be put in place.
+        discard(context);
+        return Err(error);
+    }
     Ok(context)
 }
 
@@ -162,6 +276,18 @@ pub fn transcribe(
     audio: &[f32],
     options: &SpeechOptions,
 ) -> Result<String> {
+    transcribe_heard(model, audio, options).map(|(text, _)| text)
+}
+
+/// The text, and the language Whisper decoded it in: the one asked for, or the one it detected.
+/// A caller can ask for that language on more of the same speech and skip the detection.
+pub fn transcribe_heard(
+    model: &WhisperContext,
+    audio: &[f32],
+    options: &SpeechOptions,
+) -> Result<(String, Option<&'static str>)> {
+    // Before anything else: the check below already reads a table whisper.cpp keeps.
+    let turn = whisper();
     options.validate()?;
     // Silence and very short clicks otherwise cause Whisper to invent a closing phrase.
     if audio.len() < 3_200
@@ -186,6 +312,8 @@ pub fn transcribe(
     if !options.vocabulary.is_empty() {
         params.set_initial_prompt(&options.vocabulary.join(", "));
     }
+    // SAFETY: the callback reads one static and is given no data.
+    unsafe { params.set_abort_callback(Some(leaving)) };
     let mut state = model
         .create_state()
         .map_err(|_| "The device could not allocate memory for transcription.")?;
@@ -198,9 +326,15 @@ pub fn transcribe(
     } else {
         audio
     };
-    state
-        .full(params, input)
-        .map_err(|_| "Local transcription failed.")?;
+    let done = state.full(params, input);
+    if LEAVING.load(Ordering::Acquire) {
+        // Stopped part way, or done too late to be saved. Half a result is handed to nobody,
+        // and the state is left as it is: freeing it would use a GPU device that may be gone.
+        std::mem::forget(state);
+        drop(turn);
+        wait_out();
+    }
+    done.map_err(|_| "Local transcription failed.")?;
     let mut text = String::new();
     for segment in state.as_iter() {
         if segment.no_speech_probability() < 0.8 {
@@ -215,10 +349,94 @@ pub fn transcribe(
     if text.is_empty() {
         return Err("No speech was detected.");
     }
+    let language = whisper_rs::get_lang_str(state.full_lang_id_from_state());
     let phrase = spoken_phrase(text);
-    Ok(options
+    let text = options
         .snippets
         .iter()
         .find(|s| spoken_phrase(&s.phrase) == phrase)
-        .map_or_else(|| text.to_owned(), |s| s.text.clone()))
+        .map_or_else(|| text.to_owned(), |s| s.text.clone());
+    Ok((text, language))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::{Command, ExitStatus, Stdio, exit};
+
+    /// A status no test run ends with, so a child that never got to its end can't pass for one.
+    const LEFT: i32 = 42;
+    /// Runs one of the tests below again in a process of its own, with `flag` set.
+    fn child(test: &str, flag: &str) -> ExitStatus {
+        Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &format!("dictation::engine::tests::{test}")])
+            .env(flag, "1")
+            .stdout(Stdio::null())
+            .status()
+            .unwrap()
+    }
+
+    /// Whisper is busy when the process starts to leave, and more work waits behind it. That
+    /// work must never get its turn, because whisper.cpp is torn down from then on. Leaving is
+    /// for good, so this happens in a process of its own.
+    #[test]
+    fn work_waiting_for_its_turn_never_starts_once_the_process_leaves() {
+        const CHILD: &str = "VYRRA_TEST_LEAVES_BUSY";
+        const STARTED: i32 = 43;
+        if std::env::var_os(CHILD).is_some() {
+            let busy = whisper();
+            std::thread::spawn(|| {
+                let _turn = whisper();
+                exit(STARTED);
+            });
+            // Long enough for that thread to be waiting for its turn.
+            std::thread::sleep(Duration::from_millis(300));
+            let leaving = std::thread::spawn(|| retire(Instant::now()));
+            while !LEAVING.load(Ordering::Acquire) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            drop(busy);
+            leaving.join().unwrap();
+            // The turn has been offered to whoever waited, with time to take it.
+            std::thread::sleep(Duration::from_millis(300));
+            exit(LEFT);
+        }
+        let ended = child(
+            "work_waiting_for_its_turn_never_starts_once_the_process_leaves",
+            CHILD,
+        );
+        assert_eq!(ended.code(), Some(LEFT), "{ended}");
+    }
+
+    /// Whisper is still at work when the last wait runs out. Tearing the process down under it
+    /// crashes some of the time, so the process has to end on the spot instead: with the
+    /// status it was given, and without running what was kept for an exit.
+    #[test]
+    fn a_process_ends_on_the_spot_when_whisper_cannot_stop_in_time() {
+        const CHILD: &str = "VYRRA_TEST_LEAVES_STUCK";
+        const RETURNED: i32 = 44;
+        /// Stands for the teardown. An exit that runs it ends with this status instead.
+        #[cfg(unix)]
+        extern "C" fn teardown() {
+            end_now(45)
+        }
+        if std::env::var_os(CHILD).is_some() {
+            #[cfg(unix)]
+            {
+                unsafe extern "C" {
+                    fn atexit(run: extern "C" fn()) -> std::ffi::c_int;
+                }
+                // SAFETY: `teardown` takes nothing and only ends the process.
+                assert_eq!(unsafe { atexit(teardown) }, 0);
+            }
+            let _busy = whisper();
+            leave(Instant::now(), Duration::from_millis(50), LEFT);
+            end_now(RETURNED);
+        }
+        let ended = child(
+            "a_process_ends_on_the_spot_when_whisper_cannot_stop_in_time",
+            CHILD,
+        );
+        assert_eq!(ended.code(), Some(LEFT), "{ended}");
+    }
 }

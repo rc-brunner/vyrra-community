@@ -1,11 +1,11 @@
 import { useEffect, useState } from "react";
 import { Camera, KeyRound, RotateCcw } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
-import { meetings, type MeetingView } from "../lib/meetings";
+import { meetings, setAutoNotes, type MeetingView } from "../lib/meetings";
 import { isNativeDesktop } from "../lib/native";
 import { message } from "../lib/dictation";
 import { QuietIcon } from "./QuietIcon";
-import { Button, Card, PageHeader } from "./ui";
+import { Button, Card, PageHeader, Switch } from "./ui";
 const field =
   "mt-1 w-full rounded-control border border-line bg-canvas-subtle px-3 py-2 text-sm text-ink";
 function ProfileForm({
@@ -44,6 +44,18 @@ function ProfileForm({
         );
       }}
     >
+      <Card className="flex items-center justify-between gap-4 p-5">
+        <div>
+          <p className="text-sm font-semibold text-ink">Write AI notes automatically</p>
+          <p className="mt-1 text-xs text-ink-soft">When a note ends. Otherwise you ask on the note.</p>
+        </div>
+        <Switch
+          checked={view.profile.autoNotes ?? false}
+          label="Write AI notes automatically"
+          disabled={busy}
+          onChange={(on) => void run(() => setAutoNotes(on), "")}
+        />
+      </Card>
       <Card className="space-y-4 p-5">
         <div className="flex items-center gap-3">
           <div className="participant-avatar">

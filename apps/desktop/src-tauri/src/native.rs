@@ -147,6 +147,19 @@ pub(crate) fn input_monitoring_granted() -> bool {
     platform::input_monitoring_granted()
 }
 
+/// Asks macOS for screen and system audio capture. macOS shows its own prompt the first time and
+/// lists Vyrra, switched off, under Screen & System Audio Recording.
+#[cfg(target_os = "macos")]
+pub(crate) fn request_screen_capture() {
+    platform::request_permission(NativePermission::ScreenCapture);
+}
+
+/// Whether macOS reports that this copy may capture the screen and system audio.
+#[cfg(target_os = "macos")]
+pub(crate) fn screen_capture_granted() -> bool {
+    platform::permission_status().screen_capture == PermissionState::Granted
+}
+
 struct BusyGuard(Arc<AtomicBool>);
 
 impl Drop for BusyGuard {

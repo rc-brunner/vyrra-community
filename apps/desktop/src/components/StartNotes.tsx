@@ -2,7 +2,7 @@ import { useState } from "react";
 import { NotebookPen } from "lucide-react";
 import { cn } from "../lib/cn";
 import { message } from "../lib/dictation";
-import { clock, startNotes, useLiveNotes } from "../lib/meetings";
+import { clock, liveLabel, startNotes, useLiveNotes } from "../lib/meetings";
 import { isNativeDesktop } from "../lib/native";
 
 /** One click from anywhere: starts notes, or returns to the notes being taken. */
@@ -16,10 +16,10 @@ export function StartNotes({ compact = false }: { compact?: boolean }) {
       <a
         href={`#/meetings/${live.key}`}
         className={cn("notes-live", compact && "notes-live-compact")}
-        aria-label={`${live.paused ? "Notes paused" : "Taking notes"}, ${clock(live.elapsedMs)}. Open notes`}
+        aria-label={`${liveLabel(live)}, ${clock(live.elapsedMs)}. Open notes`}
       >
-        <span className="notes-dot" data-paused={live.paused} aria-hidden="true" />
-        {!compact && <span className="min-w-0 flex-1 truncate">{live.paused ? "Paused" : "Taking notes"}</span>}
+        <span className="notes-dot" data-paused={live.paused} data-warn={live.micOnly} aria-hidden="true" />
+        {!compact && <span className="min-w-0 flex-1 truncate">{liveLabel(live)}</span>}
         <span className="font-mono tabular-nums">{clock(live.elapsedMs)}</span>
       </a>
     );

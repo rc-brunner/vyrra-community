@@ -325,6 +325,8 @@
 /* Meeting notes: one-click start, live note, transcript, AI notes and the floating pill. */
 .notes-dot { position: relative; flex: none; width: 8px; height: 8px; border-radius: 999px; background: var(--pvw-danger); }
 .notes-dot::after { content: ""; position: absolute; inset: -4px; border-radius: inherit; background: var(--pvw-danger); opacity: 0; animation: notes-pulse 1.6s var(--vyrra-ease-out) infinite; }
+/* Recording, but only the microphone: the call's audio is missing. Paused still wins. */
+.notes-dot[data-warn=true], .notes-dot[data-warn=true]::after { background: var(--pvw-warning); }
 .notes-dot[data-paused=true] { background: var(--pvw-ink-faint); }
 .notes-dot[data-paused=true]::after { animation: none; }
 @keyframes notes-pulse { from { transform: scale(.5); opacity: .45; } to { transform: scale(1.6); opacity: 0; } }
@@ -340,13 +342,27 @@
 .upcoming-time[data-now=true] { color: var(--pvw-danger); font-weight: 650; }
 .note-row { display: grid; gap: 2px; padding: 10px 12px; border-radius: 10px; transition: background-color var(--vyrra-feedback) var(--vyrra-ease-out); }
 .note-row:hover { background: var(--pvw-surface-strong); }
-.note-snippet { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; color: var(--pvw-ink-soft); font-size: var(--vyrra-label); line-height: 1.5; }
+.note-snippet { overflow: hidden; color: var(--pvw-ink-soft); font-size: var(--vyrra-label); line-height: 1.5; text-overflow: ellipsis; white-space: nowrap; }
+/* A warning that informs without taking over the page: one soft line behind a small marker. */
+.quiet-warning { position: relative; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; padding-left: 14px; color: var(--pvw-ink-soft); font-size: var(--vyrra-label); line-height: 1.5; }
+.quiet-warning::before { content: ""; position: absolute; left: 0; top: .52em; width: 6px; height: 6px; border-radius: 999px; background: var(--pvw-warning); }
+.quiet-link { display: inline-flex; align-items: center; gap: 5px; border-radius: 4px; color: var(--pvw-ink); font-weight: 600; text-decoration: underline; text-decoration-color: var(--pvw-line-strong); text-underline-offset: 3px; }
+.quiet-link:hover:not(:disabled) { text-decoration-color: currentColor; }
+.quiet-link:disabled { opacity: .6; }
+.quiet-link:focus-visible { outline: 2px solid var(--pvw-focus); outline-offset: 2px; }
 
 .note-title { width: 100%; padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--pvw-ink); font-size: var(--vyrra-title); font-weight: 620; line-height: 1.25; letter-spacing: -.035em; text-overflow: ellipsis; outline: none; }
 .note-title::placeholder { color: var(--pvw-ink-soft); opacity: 1; }
 .note-title:focus-visible { box-shadow: 0 2px 0 var(--pvw-focus); }
 .note-section-title { color: var(--pvw-ink-soft); font-size: var(--vyrra-meta); font-weight: 600; line-height: 1.5; letter-spacing: .01em; }
-.note-grid { display: grid; gap: 20px; align-items: start; }
+/* Pause and Stop stay in reach however far the notes scroll. In a narrow window the bar stops
+   under the header, whose height AppShell publishes as `--shell-top`. */
+.note-bar { position: sticky; top: var(--shell-top, 0px); z-index: 10; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-block: -8px 12px; padding-block: 8px; background: var(--pvw-canvas); }
+/* While notes run the transcript is the page: it comes before the notepad in one column. */
+.note-grid { display: grid; gap: 20px; align-items: start; grid-template-areas: "head" "main" "side"; }
+.note-grid[data-live=true] { grid-template-areas: "head" "side" "main"; }
+.note-head { grid-area: head; min-width: 0; }
+.note-main { grid-area: main; }
 .notepad { display: block; width: 100%; min-height: 14rem; resize: vertical; padding: 14px 16px; border: 1px solid var(--pvw-line); border-radius: 12px; background: var(--pvw-surface); color: var(--pvw-ink); font-size: .95rem; line-height: 1.65; outline: none; transition: border-color var(--vyrra-feedback) var(--vyrra-ease-out); }
 .notepad::placeholder { color: var(--pvw-ink-faint); }
 .notepad:focus { border-color: var(--pvw-line-strong); box-shadow: 0 0 0 3px color-mix(in srgb, var(--pvw-focus) 22%, transparent); }
@@ -362,24 +378,43 @@
 .note-text li svg { flex: none; margin-top: .3em; color: var(--pvw-ink-soft); }
 .note-text li[data-depth="1"] { margin-inline-start: 16px; }
 .note-text li[data-depth="2"] { margin-inline-start: 32px; }
-.note-side { display: flex; flex-direction: column; height: 26rem; border: 1px solid var(--pvw-line); border-radius: 14px; background: var(--pvw-surface); overflow: hidden; }
+.note-side { grid-area: side; display: flex; flex-direction: column; min-width: 0; height: 26rem; border: 1px solid var(--pvw-line); border-radius: 14px; background: var(--pvw-surface); overflow: hidden; }
 .note-side > [role=tabpanel] { display: flex; flex-direction: column; overflow: hidden; }
 .note-side > [role=tabpanel] > * { flex: 1; min-height: 0; }
 .note-tabs { display: flex; gap: 2px; padding: 4px; border-bottom: 1px solid var(--pvw-line); }
 .note-tabs button { flex: 1; min-height: 30px; border-radius: 7px; color: var(--pvw-ink-soft); font-size: var(--vyrra-label); font-weight: 550; transition: background-color var(--vyrra-feedback) var(--vyrra-ease-out), color var(--vyrra-feedback) var(--vyrra-ease-out); }
 .note-tabs button:hover, .note-tabs button[aria-selected=true] { color: var(--pvw-ink); }
 .note-tabs button[aria-selected=true] { background: var(--pvw-surface-strong); }
-.transcript-scroll { display: flex; flex-direction: column; gap: 10px; overflow-y: auto; padding: 12px; }
-.transcript-line { display: grid; gap: 3px; align-self: flex-start; max-width: 88%; padding: 7px 10px; border-radius: 12px 12px 12px 4px; background: var(--pvw-canvas-subtle); }
-.transcript-line[data-mine=true] { align-self: flex-end; border-radius: 12px 12px 4px 12px; background: var(--pvw-accent-soft); }
-.transcript-line p { color: var(--pvw-ink); font-size: .85rem; line-height: 1.5; overflow-wrap: anywhere; }
-.transcript-meta { display: flex; gap: 8px; color: var(--pvw-ink-soft); font-size: .7rem; font-weight: 600; }
-.transcript-meta span + span { color: var(--pvw-ink-faint); font-weight: 400; }
+/* A speaker's turn: a small label, then one timestamped paragraph per saved line. */
+.transcript-scroll { display: flex; flex-direction: column; gap: 18px; overflow-y: auto; overscroll-behavior: contain; padding: 14px 14px 18px; }
+.transcript-turn { display: grid; gap: 7px; }
+.transcript-who { display: flex; align-items: center; gap: 6px; color: var(--pvw-ink-soft); font-size: .7rem; font-weight: 650; letter-spacing: .06em; text-transform: uppercase; }
+.transcript-who::before { content: ""; width: 6px; height: 6px; border-radius: 999px; background: var(--pvw-ink-faint); }
+.transcript-turn[data-mine=true] .transcript-who { color: var(--pvw-ink); }
+.transcript-turn[data-mine=true] .transcript-who::before { background: var(--pvw-info); }
+.transcript-line { display: grid; grid-template-columns: 2.5rem minmax(0, 1fr); gap: 8px; color: var(--pvw-ink); font-size: .86rem; line-height: 1.55; overflow-wrap: anywhere; }
+.transcript-time { padding-top: .1rem; color: var(--pvw-ink-faint); font-size: .7rem; font-variant-numeric: tabular-nums; }
+/* Words still being said are softer until their chunk is saved. A live turn that carries on from the last saved one sits as close as its own lines do. */
+.transcript-line[data-soft] { color: var(--pvw-ink-soft); }
+.transcript-turn[data-continues] { margin-top: -11px; }
+.note-grid[data-live=true] .transcript-line { font-size: .92rem; }
 @media (min-width: 1024px) {
+  /* The title sits above the notes, and the transcript runs the full height beside both. */
+  .note-grid, .note-grid[data-live=true] { grid-template-areas: "head side" "main side"; grid-template-rows: auto 1fr; }
   .note-grid { grid-template-columns: minmax(0, 1fr) minmax(19rem, 25rem); }
-  .note-side { position: sticky; top: 1.5rem; height: calc(100dvh - 11rem); min-height: 24rem; }
+  /* Live, the columns swap weight: the transcript takes the room and the notepad the side. */
+  .note-grid[data-live=true] { grid-template-columns: minmax(17rem, 23rem) minmax(0, 1fr); }
+  /* The panel stays under the Pause and Stop bar and ends near the bottom of the window. */
+  .note-side { position: sticky; top: 3.75rem; height: calc(100dvh - 8rem); min-height: 24rem; }
+  /* While notes are live, the notepad fills the rest of its column like a page, ending level with the transcript. */
+  .note-main { display: flex; flex-direction: column; align-self: stretch; }
+  .my-notes[data-live=true] { display: flex; flex: 1; flex-direction: column; }
+  .my-notes[data-live=true] .notepad { flex: 1; min-height: 16rem; }
 }
 
+/* The pill windows are narrower than the app's 320 px minimum page width, which drew a scrollbar
+   and pushed the stop button out of view. */
+html[data-surface=pill], html[data-surface=pill] body { min-width: 0; min-height: 0; overflow: hidden; }
 .meeting-pill { display: flex; align-items: center; gap: 6px; height: 100vh; padding: 0 8px 0 6px; overflow: hidden; background: var(--pvw-surface); color: var(--pvw-ink); }
 .meeting-pill-open { display: flex; flex: 1; align-items: center; gap: 8px; min-width: 0; height: 40px; padding: 0 8px; border-radius: 10px; text-align: start; }
 .meeting-pill-open:hover, .meeting-pill-icon:hover { background: var(--pvw-surface-strong); }

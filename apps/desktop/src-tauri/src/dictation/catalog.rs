@@ -172,16 +172,24 @@ impl Dictation {
         };
         let mut s = self.lock();
         let canceled = s.model_job.take().is_some_and(|j| j.cancel);
+        // The model this leaves without a user: the one replaced, or one loaded for nothing.
+        let mut unused = None;
         let result = if canceled {
+            unused = loaded.ok().map(Arc::new);
             Err("Model setup canceled.")
         } else {
             loaded.and_then(|context| {
-                library::update(&self.dir, |db| {
+                let context = Arc::new(context);
+                let chosen = library::update(&self.dir, |db| {
                     model.check_options(&db.options)?;
                     db.speech_model = model.id.into();
                     Ok(())
-                })?;
-                s.engine = Some(Arc::new(context));
+                });
+                if let Err(error) = chosen {
+                    unused = Some(context);
+                    return Err(error);
+                }
+                unused = s.engine.replace(context);
                 s.active = Some(model);
                 Ok(())
             })
@@ -195,6 +203,11 @@ impl Dictation {
             && !canceled
         {
             s.error = Some(msg.into());
+        }
+        drop(s);
+        // Freeing waits for whisper's turn. With nothing to free there is nothing to wait for.
+        if let Some(model) = unused {
+            engine::discard(model);
         }
         result
     }
@@ -245,9 +258,44 @@ pub(crate) struct MeetingDecoder {
     pub worker: Arc<std::sync::Mutex<()>>,
 }
 impl MeetingDecoder {
-    pub fn transcribe(&self, pcm: &[f32]) -> Result<String> {
+    /// Whether Whisper works out the language of every chunk itself.
+    pub fn detects_language(&self) -> bool {
+        self.options.language.is_none()
+    }
+    /// The text and the language it was decoded in. `hint` names the language to expect when the
+    /// user has left the choice to Whisper, which saves the detection on audio too short for it.
+    pub fn transcribe(
+        &self,
+        pcm: &[f32],
+        hint: Option<&'static str>,
+    ) -> Result<(String, Option<&'static str>)> {
         let _worker = self.worker.lock().unwrap_or_else(|e| e.into_inner());
-        engine::transcribe(&self.engine, pcm, &self.options)
+        match hint.filter(|_| self.detects_language()) {
+            Some(language) => {
+                let mut options = self.options.clone();
+                options.language = Some(language.into());
+                engine::transcribe_heard(&self.engine, pcm, &options)
+            }
+            None => engine::transcribe_heard(&self.engine, pcm, &self.options),
+        }
+    }
+}
+
+#[cfg(test)]
+impl MeetingDecoder {
+    /// A decoder over a model file in `folder`, for tests that listen to real speech.
+    pub(crate) fn open(id: &str, folder: &Path) -> Result<Self> {
+        let model = find(id)?;
+        let mut options = SpeechOptions::default();
+        if model.languages == 1 {
+            options.language = Some("en".into());
+        }
+        let file = folder.join(model.filename());
+        Ok(Self {
+            engine: Arc::new(engine::load_model(model, &file, |_, _| Ok(()))?),
+            options,
+            worker: Default::default(),
+        })
     }
 }
 
@@ -285,6 +333,96 @@ pub fn model_source(source: Source, state: State<'_, Dictation>) -> Result<()> {
 mod tests {
     use super::*;
     use std::collections::HashSet;
+    /// A status no test run ends with, so a child that never reached its exit can't pass for one.
+    const LEFT: i32 = 42;
+    /// The status of a child that had to end on the spot, without its teardown.
+    const CUT: i32 = 41;
+    /// Runs one of the tests below again in a process of its own, with `CHILD` set to `turn`,
+    /// and says how that process ended.
+    fn child(test: &str, turn: usize) -> std::process::ExitStatus {
+        std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact"])
+            .arg(format!("dictation::catalog::tests::{test}"))
+            .env(CHILD, turn.to_string())
+            .status()
+            .unwrap()
+    }
+    const CHILD: &str = "VYRRA_TEST_LEAVES";
+    fn loaded() -> MeetingDecoder {
+        engine::prepare();
+        let folder = std::env::var("VYRRA_TEST_MODELS_DIR").unwrap();
+        MeetingDecoder::open(DEFAULT_ID, Path::new(&folder)).unwrap()
+    }
+    /// The app keeps its model loaded until the process ends, and whisper.cpp tears its GPU
+    /// device down as it goes. Starts a process that leaves that way and reads how it ended.
+    /// Run with `--ignored`.
+    #[test]
+    #[ignore = "requires VYRRA_TEST_MODELS_DIR"]
+    fn a_process_exits_cleanly_with_a_model_loaded() {
+        if std::env::var_os(CHILD).is_some() {
+            std::mem::forget(loaded());
+            std::process::exit(LEFT);
+        }
+        let ended = child("a_process_exits_cleanly_with_a_model_loaded", 0);
+        assert_eq!(ended.code(), Some(LEFT), "{ended}");
+    }
+    /// The child's side of the two tests below. Decodes a second of sound over and over, as a
+    /// queue of chunks would be, and leaves at a moment of a decode that `turn` picks. The
+    /// decode that is told to stop gets `last_step` to do it.
+    fn leave_mid_decode(turn: &str, last_step: std::time::Duration) -> ! {
+        use std::time::{Duration, Instant};
+        let decoder = loaded();
+        let pcm: Vec<f32> = (0..16_000).map(|i| 0.3 * (i as f32 * 0.07).sin()).collect();
+        std::thread::spawn(move || {
+            loop {
+                let _ = decoder.transcribe(&pcm, None);
+            }
+        });
+        let turn: u64 = turn.parse().unwrap();
+        std::thread::sleep(Duration::from_millis(250 + 7 * turn));
+        engine::leave(Instant::now(), last_step, CUT);
+        std::process::exit(LEFT)
+    }
+    /// Quitting can find the decoder in the middle of a chunk with more waiting behind it.
+    /// A decode that starts while whisper.cpp is torn down crashes, a few times in a hundred,
+    /// so this leaves that way many times over. Each time the decode under way has to stop in
+    /// the time it is given, and the process to go through its whole teardown. Run with
+    /// `--ignored`.
+    #[test]
+    #[ignore = "requires VYRRA_TEST_MODELS_DIR"]
+    fn a_process_exits_cleanly_with_chunks_still_waiting() {
+        if let Ok(turn) = std::env::var(CHILD) {
+            leave_mid_decode(&turn, std::time::Duration::from_secs(2));
+        }
+        for turn in 0..40 {
+            let ended = child("a_process_exits_cleanly_with_chunks_still_waiting", turn);
+            assert_eq!(ended.code(), Some(LEFT), "turn {turn}: {ended}");
+        }
+    }
+    /// The same quit, when the decode under way can't stop in the time it is given. A decode
+    /// still running while whisper.cpp is torn down crashes some of the time as well, so the
+    /// process has to end without that teardown. Run with `--ignored`.
+    #[test]
+    #[ignore = "requires VYRRA_TEST_MODELS_DIR"]
+    fn a_process_exits_cleanly_when_a_decode_cannot_stop_in_time() {
+        if let Ok(turn) = std::env::var(CHILD) {
+            leave_mid_decode(&turn, std::time::Duration::ZERO);
+        }
+        let mut cut = 0;
+        for turn in 0..40 {
+            let ended = child(
+                "a_process_exits_cleanly_when_a_decode_cannot_stop_in_time",
+                turn,
+            );
+            match ended.code() {
+                Some(CUT) => cut += 1,
+                // Whisper was between two decodes, and free to take.
+                Some(LEFT) => {}
+                _ => panic!("turn {turn}: {ended}"),
+            }
+        }
+        assert!(cut > 0, "no quit met a decode it had to cut off");
+    }
     #[test]
     fn manifest_has_unique_files_and_matches_language_and_translation_choices() {
         let mut ids = HashSet::new();
@@ -391,8 +529,9 @@ mod tests {
         assert!(reopened.catalog().active.is_none());
         assert!(
             pinned
-                .transcribe(&super::super::audio::read_wav(&wav).unwrap())
+                .transcribe(&super::super::audio::read_wav(&wav).unwrap(), None)
                 .unwrap()
+                .0
                 .to_lowercase()
                 .contains("blue")
         );

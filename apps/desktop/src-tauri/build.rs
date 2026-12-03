@@ -48,6 +48,7 @@ fn main() {
         println!("cargo:rustc-link-lib=static=VyrraMeetingAudio");
         for framework in [
             "ScreenCaptureKit",
+            "CoreGraphics",
             "CoreMedia",
             "Foundation",
             "CoreAudio",

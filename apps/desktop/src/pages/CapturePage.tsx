@@ -5,7 +5,7 @@ import {
   Box,
   Download,
   LoaderCircle,
-  ClipboardCopy,
+  Copy,
   Ellipsis,
   FileAudio2,
   Mic,
@@ -62,7 +62,7 @@ function Transcript({ text }: { text: string }) {
       <div className="flex flex-wrap items-center gap-2">
         <WritingTools source={draft} apply={setDraft} />
         <QuietIcon
-          icon={ClipboardCopy}
+          icon={Copy}
           label="Copy"
           disabled={!draft.trim()}
           onClick={async () => {
