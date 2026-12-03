@@ -1,4 +1,4 @@
-import { Component, createRef, memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { PureComponent, createRef, memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   ArrowLeft,
   ClipboardCopy,
@@ -172,26 +172,46 @@ const AT_END = 8;
  * A class, because React shows only a class the page as it is before a change. A scroll can
  * show in the view before its event arrives. New words then move the end away, and how far
  * from it the reader was can no longer be told.
+ *
+ * Pure, and handed the same children until a word changes, so it is drawn again for new words
+ * and not for the note's clock. A view put at its end three times a second can't be left by
+ * scrolling slowly.
  */
-class Following extends Component<{ on: boolean; children: ReactNode }> {
+class Following extends PureComponent<{ on: boolean; children: ReactNode }> {
   private view = createRef<HTMLDivElement>();
   private following = true;
   /** Where the view was when it was last looked at. A view that got shorter has not moved up. */
   private top = 0;
+  /** How wide and how tall the view was when its size was last taken in. */
+  private width = 0;
+  private height = 0;
 
   /** Takes in where the reader is: when they scroll, and before the page changes under them. */
   private look = () => {
     const el = this.view.current;
     if (!el) return;
+    // A window that changes size wraps the lines anew, and the browser moves the view to keep its place.
+    const resized = this.sized(el);
     // A line that gets shorter moves the view up too, but leaves it at the end.
     if (el.scrollHeight - el.scrollTop - el.clientHeight < AT_END) this.following = true;
-    else if (el.scrollTop < this.top) this.following = false;
+    else if (el.scrollTop < this.top && !resized) this.following = false;
     this.top = el.scrollTop;
   };
 
+  /** Takes in the view's size, and says whether it changed. */
+  private sized(el: HTMLDivElement) {
+    const changed = el.clientWidth !== this.width || el.clientHeight !== this.height;
+    this.width = el.clientWidth;
+    this.height = el.clientHeight;
+    return changed;
+  }
+
   private keepUp() {
     const el = this.view.current;
-    if (!el || !this.props.on || !this.following) return;
+    if (!el) return;
+    // New words change the view's size as well when they bring its scrollbar. No window did that.
+    this.sized(el);
+    if (!this.props.on || !this.following) return;
     el.scrollTop = el.scrollHeight;
     // The scroll that follows is measured from here, not from where the view was before.
     this.top = el.scrollTop;
@@ -227,21 +247,26 @@ class Following extends Component<{ on: boolean; children: ReactNode }> {
 /** The saved transcript, followed while notes run by the lines that are still being said. */
 export function Transcript({ plan, live, lines }: { plan: MeetingPlan; live: boolean; lines: LiveLine[] }) {
   const turns = useMemo(() => transcriptTurns(plan.transcript), [plan.transcript]);
-  const unsaved = unsavedTurns(turns, lines);
-  if (!turns.length && !unsaved.length)
+  // The same words stay the same children, so the view isn't drawn again while only the clock moves.
+  const said = useMemo(() => {
+    const unsaved = unsavedTurns(turns, lines);
+    if (!turns.length && !unsaved.length) return null;
+    return (
+      <>
+        <SavedTurns turns={turns} />
+        {unsaved.map((turn, i) => (
+          <Turn key={i} turn={turn} live continues={i === 0 && turns.at(-1)?.who === turn.who} />
+        ))}
+      </>
+    );
+  }, [turns, lines]);
+  if (!said)
     return (
       <p className="p-4 text-sm leading-6 text-ink-soft">
         {live ? "Listening…" : plan.phase === "processing" ? "Finishing…" : "No speech captured."}
       </p>
     );
-  return (
-    <Following on={live}>
-      <SavedTurns turns={turns} />
-      {unsaved.map((turn, i) => (
-        <Turn key={i} turn={turn} live continues={i === 0 && turns.at(-1)?.who === turn.who} />
-      ))}
-    </Following>
-  );
+  return <Following on={live}>{said}</Following>;
 }
 
 function Ask({ plan, writer }: { plan: MeetingPlan; writer: boolean }) {

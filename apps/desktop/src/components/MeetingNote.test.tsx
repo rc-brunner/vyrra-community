@@ -129,20 +129,29 @@ describe("the live transcript", () => {
   });
 
   /**
-   * jsdom lays nothing out, so this stands in for a layout. The view is `room.px` tall, over
-   * text that is 10 taller for each letter, and it can't be scrolled past either end.
+   * jsdom lays nothing out, so this stands in for a layout. The view is `room.px` tall and
+   * `room.wide` wide, over text that is 10 taller for each letter, and it can't be scrolled past
+   * either end. Once the text is taller than the view, a scrollbar takes `room.bar` of its width.
+   * `room.moved` counts how often the view's place was set.
    */
   function laidOut(view: HTMLElement) {
-    const room = { px: 300 };
+    const room = { px: 300, wide: 400, bar: 0, moved: 0 };
     let top = 0;
     const height = () => 1000 + 10 * (view.textContent ?? "").length;
     const within = (y: number) => Math.max(0, Math.min(y, height() - room.px));
     Object.defineProperty(view, "scrollHeight", { configurable: true, get: height });
     Object.defineProperty(view, "clientHeight", { configurable: true, get: () => room.px });
+    Object.defineProperty(view, "clientWidth", {
+      configurable: true,
+      get: () => room.wide - (height() > room.px ? room.bar : 0),
+    });
     Object.defineProperty(view, "scrollTop", {
       configurable: true,
       get: () => (top = within(top)),
-      set: (y: number) => void (top = within(y)),
+      set: (y: number) => {
+        top = within(y);
+        room.moved++;
+      },
     });
     return room;
   }
@@ -249,6 +258,101 @@ describe("the live transcript", () => {
     expect(second.scrollTop).toBe(2000);
     grow.mockRestore();
     tall.mockRestore();
+  });
+
+  /** A live transcript over the fake layout, with what happens to it while notes run. */
+  function running() {
+    const saved = "[00:01] Me: Hello there.";
+    let lines: LiveLine[] = [];
+    const { rerender } = render(<Transcript plan={plan(saved)} live lines={lines} />);
+    const view = document.querySelector<HTMLElement>(".transcript-scroll")!;
+    const room = laidOut(view);
+    /** The note's clock moves: the page is drawn again around the same words. */
+    const tick = () => rerender(<Transcript plan={plan(saved)} live lines={lines} />);
+    return {
+      view,
+      room,
+      tick,
+      end: () => view.scrollHeight - view.clientHeight,
+      say(text: string) {
+        lines = [line("Them", "00:09", text, true)];
+        tick();
+      },
+      /** The reader scrolls, and the page is told. */
+      scrollTo(y: number) {
+        view.scrollTop = y;
+        fireEvent.scroll(view);
+      },
+    };
+  }
+
+  it("leaves the view where it is while only the note's clock moves", () => {
+    const { view, room, tick, end, say, scrollTo } = running();
+    say("Shall we");
+    expect(view.scrollTop).toBe(end());
+
+    // In WebKit, setting the view's place cancels a key scroll that has just begun, even at the end.
+    const moved = room.moved;
+    for (let i = 0; i < 3; i++) tick();
+    expect(room.moved).toBe(moved);
+
+    // A slow scroll gets away from the end, a few pixels from one tick to the next.
+    for (const up of [6, 12, 18]) {
+      scrollTo(end() - up);
+      tick();
+      expect(view.scrollTop).toBe(end() - up);
+    }
+    const at = view.scrollTop;
+    say("Shall we start");
+    expect(view.scrollTop).toBe(at);
+  });
+
+  it("keeps following when a window that changes size moves the view", () => {
+    const { view, room, end, say, scrollTo } = running();
+    say("Shall we");
+    expect(view.scrollTop).toBe(end());
+
+    // Wider and shorter: lines above wrap anew, and the browser moves the view up to keep its place.
+    room.wide = 520;
+    room.px = 250;
+    view.scrollTop -= 40;
+    expect(end() - view.scrollTop).toBe(90);
+    fireEvent.scroll(view);
+    say("Shall we start");
+    expect(view.scrollTop).toBe(end());
+
+    // The same, with new words arriving before the page is told.
+    room.wide = 400;
+    room.px = 200;
+    view.scrollTop -= 30;
+    say("Shall we start?");
+    expect(view.scrollTop).toBe(end());
+    fireEvent.scroll(view);
+    say("Shall we start? Yes.");
+    expect(view.scrollTop).toBe(end());
+
+    // After that a scroll up is the reader's again.
+    scrollTo(end() - 50);
+    const at = view.scrollTop;
+    say("Shall we start? Yes, let's.");
+    expect(view.scrollTop).toBe(at);
+  });
+
+  it("takes a scroll up for the reader's after new words brought the view its scrollbar", () => {
+    const { view, room, end, say, scrollTo } = running();
+    // Everything fits, so there is no scrollbar yet.
+    room.bar = 15;
+    room.px = view.scrollHeight + 100;
+    expect(view.clientWidth).toBe(400);
+
+    // The words that no longer fit make the view narrower. No window changed size for that.
+    say("Shall we start with the plan?");
+    expect(view.clientWidth).toBe(385);
+    expect(view.scrollTop).toBe(end());
+    scrollTo(end() - 60);
+    const at = view.scrollTop;
+    say("Shall we start with the plan? Yes.");
+    expect(view.scrollTop).toBe(at);
   });
 
   it("keeps the same lines while only the clock moves", async () => {
