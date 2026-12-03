@@ -45,9 +45,8 @@ impl Default for Library {
 
 fn read(dir: &Path) -> Result<Library> {
     match File::open(dir.join("dictation-v1.json")) {
-        Ok(file) => serde_json::from_reader(file).map_err(
-            |_| "The local library could not be read. Your existing file has been preserved.",
-        ),
+        Ok(file) => crate::json_file::parse(file)
+            .ok_or("The local library could not be read. Your existing file has been preserved."),
         Err(err) if err.kind() == ErrorKind::NotFound => Ok(Library::default()),
         Err(_) => Err("The local library could not be opened."),
     }
