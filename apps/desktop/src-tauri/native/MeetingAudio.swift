@@ -10,6 +10,8 @@ private final class MeetingAudio: NSObject, SCStreamOutput, SCStreamDelegate {
     var stream: SCStream?
     var failed = false
     var refused = false
+    // The user ended the capture from the macOS menu bar. It is not started again behind their back.
+    var ended = false
     var pcm: [Float] = []
     var phase = 0.0
     var sum = 0.0
@@ -40,7 +42,13 @@ private final class MeetingAudio: NSObject, SCStreamOutput, SCStreamDelegate {
         stream = capture
     }
     private func declined(_ error: Error) -> Bool { (error as? SCStreamError)?.code == .userDeclined }
-    func stream(_ stream: SCStream, didStopWithError error: Error) { lock.lock(); failed = true; lock.unlock() }
+    // macOS ends a capture when its capture service restarts, which it can do in the middle of a call.
+    func stream(_ stream: SCStream, didStopWithError error: Error) {
+        let reason = error as NSError
+        lock.lock(); defer { lock.unlock() }
+        failed = true
+        ended = reason.domain == SCStreamErrorDomain && reason.code == SCStreamError.Code.userStopped.rawValue
+    }
     func stream(_ stream: SCStream, didOutputSampleBuffer sample: CMSampleBuffer, of type: SCStreamOutputType) {
         guard type == .audio, sample.isValid, let description = sample.formatDescription,
               let format = CMAudioFormatDescriptionGetStreamBasicDescription(description)?.pointee else { return }
@@ -48,7 +56,9 @@ private final class MeetingAudio: NSObject, SCStreamOutput, SCStreamDelegate {
         guard !failed else { return }
         guard format.mFormatID == kAudioFormatLinearPCM, format.mFormatFlags & kAudioFormatFlagIsFloat != 0,
               format.mBitsPerChannel == 32, format.mChannelsPerFrame == 1, format.mSampleRate >= 16000,
-              let block = sample.dataBuffer, pcm.count <= 16_000 * 120 else { failed = true; return }
+              let block = sample.dataBuffer else { failed = true; return }
+        // The reader is two minutes behind. What it has no room for is left out; the capture is not broken.
+        guard pcm.count <= 16_000 * 120 else { return }
         let n = sample.numSamples
         var frames = [Float](repeating: 0, count: n)
         let result = frames.withUnsafeMutableBytes { bytes in
@@ -84,7 +94,8 @@ public func openAudio(_ bundle: UnsafePointer<CChar>, _ refused: UnsafeMutablePo
 public func readAudio(_ handle: UnsafeMutableRawPointer, _ dest: UnsafeMutablePointer<Float>, _ capacity: Int32) -> Int32 {
     let source = Unmanaged<MeetingAudio>.fromOpaque(handle).takeUnretainedValue()
     source.lock.lock(); defer { source.lock.unlock() }
-    guard !source.failed else { return -1 }
+    // -1: the capture stopped and can be opened again. -2: the user ended it.
+    guard !source.failed else { return source.ended ? -2 : -1 }
     let n = min(source.pcm.count, Int(capacity)); if n > 0 { source.pcm.withUnsafeBufferPointer { dest.update(from: $0.baseAddress!, count: n) }; source.pcm.removeFirst(n) }
     return Int32(n)
 }
