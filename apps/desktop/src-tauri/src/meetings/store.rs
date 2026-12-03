@@ -13,8 +13,8 @@ pub struct Store {
 }
 pub fn read(dir: &Path) -> Result<Store> {
     match File::open(dir.join("meetings-v1.json")) {
-        Ok(file) => serde_json::from_reader(file)
-            .map_err(|_| "The meeting file is unreadable. The existing file was preserved."),
+        Ok(file) => crate::json_file::parse(file)
+            .ok_or("The meeting file is unreadable. The existing file was preserved."),
         Err(err) if err.kind() == ErrorKind::NotFound => Ok(Store::default()),
         Err(_) => Err("Your meeting file is unavailable."),
     }
