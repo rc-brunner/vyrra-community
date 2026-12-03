@@ -462,8 +462,13 @@ impl Meetings {
         let (state, app) = (self.clone(), app.clone());
         std::thread::spawn(move || {
             let result = local::run(&app, &state, &plan);
+            let quitting = state.quit.load(Ordering::Acquire);
             let _ = state.change(&plan.key, |p| {
-                p.phase = if result.is_ok() { "ended" } else { "failed" }.into();
+                p.phase = match result {
+                    Ok(()) => closing_phase(p, quitting),
+                    Err(_) => "failed",
+                }
+                .into();
                 if let Err(error) = result {
                     p.error = Some(error.into());
                 }
@@ -481,6 +486,22 @@ impl Meetings {
         });
     }
 }
+/// A note of the user's own that holds nothing: no words, none typed, no title.
+fn hollow(p: &Plan) -> bool {
+    p.adhoc
+        && [&p.transcript, &p.mine, &p.notes, &p.title]
+            .iter()
+            .all(|s| s.trim().is_empty())
+}
+/// How a capture that ran to its end is filed. One that quitting cut short before it held
+/// anything is left for the next launch to clear away, as if the app had been stopped cold.
+fn closing_phase(p: &Plan, quitting: bool) -> &'static str {
+    if quitting && hollow(p) {
+        "interrupted"
+    } else {
+        "ended"
+    }
+}
 /// Captures that were running when Vyrra stopped are interrupted. macOS relaunches Vyrra when
 /// system audio is allowed during a capture, so notes cut off before anything was said, typed
 /// or written hold nothing and are dropped rather than listed.
@@ -495,13 +516,8 @@ fn recover(db: &mut store::Store) {
             p.phase = "interrupted".into();
         }
     }
-    db.plans.retain(|p| {
-        !(p.adhoc
-            && p.phase == "interrupted"
-            && [&p.transcript, &p.mine, &p.notes, &p.title]
-                .iter()
-                .all(|s| s.trim().is_empty()))
-    });
+    db.plans
+        .retain(|p| !(p.phase == "interrupted" && hollow(p)));
 }
 
 pub fn setup(app: &AppHandle) -> std::result::Result<(), Box<dyn std::error::Error>> {
@@ -1439,6 +1455,16 @@ mod tests {
                 ("done", "ended")
             ]
         );
+        // Quitting ends a capture in an orderly way. One that held nothing yet is filed so the
+        // next launch clears it away too, while Stop keeps the note it was pressed on.
+        let filed = |key: &str, quitting: bool| {
+            let plan = db.plans.iter().find(|p| p.key == key).unwrap();
+            closing_phase(plan, quitting)
+        };
+        assert_eq!(filed("done", true), "interrupted");
+        assert_eq!(filed("done", false), "ended");
+        assert_eq!(filed("spoken", true), "ended");
+        assert_eq!(filed("scheduled", true), "ended");
     }
     #[test]
     fn updates_survive_restart_and_an_unreadable_store_is_preserved() {

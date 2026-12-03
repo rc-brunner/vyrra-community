@@ -163,6 +163,13 @@ describe("the live transcript", () => {
     height = 1120;
     rerender(<Transcript plan={plan(saved)} live lines={said("Shall we start?")} />);
     expect(view.scrollTop).toBe(height);
+
+    // The reader scrolls up in the moment new words moved the view down. That counts too.
+    view.scrollTop = end();
+    scrollTo(end() - 30);
+    height = 1160;
+    rerender(<Transcript plan={plan(saved)} live lines={said("Shall we start? Yes.")} />);
+    expect(view.scrollTop).toBe(790);
   });
 
   it("keeps the same lines while only the clock moves", async () => {

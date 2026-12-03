@@ -16,7 +16,8 @@ use std::time::{Duration, Instant};
 const QUIT_WAIT: Duration = Duration::from_secs(3);
 
 /// Ends what is running before the process goes. Quitting from the menu or the Dock closes no
-/// window first, so this is the one place every way out passes.
+/// window first, so this is where every quit passes. Only the restart after an update on
+/// Windows or Linux skips it, and that one waits until nothing is running.
 fn wind_down(app: &tauri::AppHandle) {
     use tauri::Manager;
     let deadline = Instant::now() + QUIT_WAIT;

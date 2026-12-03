@@ -1,7 +1,8 @@
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::Path;
-use std::sync::{Mutex, MutexGuard, TryLockError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard, Once, TryLockError};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -15,12 +16,48 @@ const DAMAGED: &str =
 pub type Result<T> = std::result::Result<T, &'static str>;
 
 /// Held by everything that runs whisper.cpp: loading a model, and every decode. Whisper frees its
-/// GPU device as the process exits, and work still using it then would crash the app on its way
+/// GPU device as the process exits, and work that starts on it then crashes the app on its way
 /// out. [`retire`] takes this for good first.
 static WHISPER: Mutex<()> = Mutex::new(());
+/// Set when the process is on its way out and whisper.cpp was still at work.
+static LEAVING: AtomicBool = AtomicBool::new(false);
+/// How long a decode that was told to stop gets to reach its next step.
+const LAST_STEP: Duration = Duration::from_secs(2);
 
+/// Waits its turn to run whisper.cpp. Nothing new starts once the process is leaving.
 fn whisper() -> MutexGuard<'static, ()> {
+    if LEAVING.load(Ordering::Acquire) {
+        wait_out();
+    }
     WHISPER.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Where work that the exit cut off waits for the process to end.
+fn wait_out() -> ! {
+    loop {
+        std::thread::park();
+    }
+}
+
+/// Whisper asks this between the steps of a decode. `true` stops it there.
+unsafe extern "C" fn leaving(_: *mut std::ffi::c_void) -> bool {
+    LEAVING.load(Ordering::Acquire)
+}
+
+/// Takes [`WHISPER`] for good if it comes free by `deadline`.
+fn hold(deadline: Instant) -> bool {
+    loop {
+        match WHISPER.try_lock() {
+            Ok(held) => std::mem::forget(held),
+            Err(TryLockError::Poisoned(held)) => std::mem::forget(held.into_inner()),
+            Err(TryLockError::WouldBlock) if Instant::now() >= deadline => return false,
+            Err(TryLockError::WouldBlock) => {
+                std::thread::sleep(Duration::from_millis(10));
+                continue;
+            }
+        }
+        return true;
+    }
 }
 
 /// Call first thing, before another thread exists or a model loads.
@@ -37,17 +74,17 @@ pub fn prepare() {
     }
 }
 
-/// Keeps whisper.cpp unused from here on, for when the process is about to end. Waits until
-/// `deadline` for work in progress, then gives up rather than hold up quitting.
+/// Keeps whisper.cpp unused from here on, for when the process is about to end. Work in
+/// progress has until `deadline` to finish. After that the decode under way is stopped at its
+/// next step, and whatever was waiting behind it never starts.
 pub fn retire(deadline: Instant) {
-    loop {
-        match WHISPER.try_lock() {
-            Ok(held) => return std::mem::forget(held),
-            Err(TryLockError::Poisoned(held)) => return std::mem::forget(held.into_inner()),
-            Err(TryLockError::WouldBlock) if Instant::now() >= deadline => return,
-            Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(20)),
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        if !hold(deadline) {
+            LEAVING.store(true, Ordering::Release);
+            hold(Instant::now() + LAST_STEP);
         }
-    }
+    });
 }
 
 pub fn load_model(
@@ -88,7 +125,7 @@ pub fn load_model(
     let mut options = WhisperContextParameters::default();
     // Metal is compiled in on Apple Silicon only. Whisper falls back to the CPU if it can't start.
     options.use_gpu(cfg!(all(target_os = "macos", target_arch = "aarch64")));
-    let _whisper = whisper();
+    let _turn = whisper();
     WhisperContext::new_from_buffer_with_params(&bytes, options)
         .map_err(|_| "The local speech engine could not load this model. Try a smaller model.")
 }
@@ -235,7 +272,9 @@ pub fn transcribe_heard(
     if !options.vocabulary.is_empty() {
         params.set_initial_prompt(&options.vocabulary.join(", "));
     }
-    let _whisper = whisper();
+    // SAFETY: the callback reads one static and is given no data.
+    unsafe { params.set_abort_callback(Some(leaving)) };
+    let turn = whisper();
     let mut state = model
         .create_state()
         .map_err(|_| "The device could not allocate memory for transcription.")?;
@@ -248,9 +287,15 @@ pub fn transcribe_heard(
     } else {
         audio
     };
-    state
-        .full(params, input)
-        .map_err(|_| "Local transcription failed.")?;
+    let done = state.full(params, input);
+    if LEAVING.load(Ordering::Acquire) {
+        // Stopped part way, or done too late to be saved. Half a result is handed to nobody,
+        // and the state is left as it is: freeing it would use a GPU device that may be gone.
+        std::mem::forget(state);
+        drop(turn);
+        wait_out();
+    }
+    done.map_err(|_| "Local transcription failed.")?;
     let mut text = String::new();
     for segment in state.as_iter() {
         if segment.no_speech_probability() < 0.8 {

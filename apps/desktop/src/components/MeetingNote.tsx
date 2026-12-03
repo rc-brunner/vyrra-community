@@ -172,7 +172,10 @@ export function Transcript({ plan, live, lines }: { plan: MeetingPlan; live: boo
   const top = useRef(0);
   useLayoutEffect(() => {
     const el = scroller.current;
-    if (live && el && following.current) el.scrollTop = el.scrollHeight;
+    if (!live || !el || !following.current) return;
+    el.scrollTop = el.scrollHeight;
+    // The scroll that follows is measured from here, not from where the view was before.
+    top.current = el.scrollTop;
   }, [plan.transcript, live, lines]);
   if (!turns.length && !unsaved.length)
     return (

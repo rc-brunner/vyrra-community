@@ -320,27 +320,63 @@ pub fn model_source(source: Source, state: State<'_, Dictation>) -> Result<()> {
 mod tests {
     use super::*;
     use std::collections::HashSet;
+    /// A status no test run ends with, so a child that never reached its exit can't pass for one.
+    const LEFT: i32 = 42;
+    /// Runs one of the tests below again in a process of its own, with `CHILD` set to `turn`,
+    /// and says how that process ended.
+    fn child(test: &str, turn: usize) -> std::process::ExitStatus {
+        std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact"])
+            .arg(format!("dictation::catalog::tests::{test}"))
+            .env(CHILD, turn.to_string())
+            .status()
+            .unwrap()
+    }
+    const CHILD: &str = "VYRRA_TEST_LEAVES";
+    fn loaded() -> MeetingDecoder {
+        engine::prepare();
+        let folder = std::env::var("VYRRA_TEST_MODELS_DIR").unwrap();
+        MeetingDecoder::open(DEFAULT_ID, Path::new(&folder)).unwrap()
+    }
     /// The app keeps its model loaded until the process ends, and whisper.cpp tears its GPU
     /// device down as it goes. Starts a process that leaves that way and reads how it ended.
     /// Run with `--ignored`.
     #[test]
     #[ignore = "requires VYRRA_TEST_MODELS_DIR"]
     fn a_process_exits_cleanly_with_a_model_loaded() {
-        const CHILD: &str = "VYRRA_TEST_LEAVES";
         if std::env::var_os(CHILD).is_some() {
-            engine::prepare();
-            let folder = std::env::var("VYRRA_TEST_MODELS_DIR").unwrap();
-            let decoder = MeetingDecoder::open(DEFAULT_ID, Path::new(&folder)).unwrap();
-            std::mem::forget(decoder);
-            std::process::exit(0);
+            std::mem::forget(loaded());
+            std::process::exit(LEFT);
         }
-        let this = "dictation::catalog::tests::a_process_exits_cleanly_with_a_model_loaded";
-        let ended = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--ignored", "--exact", this])
-            .env(CHILD, "1")
-            .status()
-            .unwrap();
-        assert!(ended.success(), "{ended}");
+        let ended = child("a_process_exits_cleanly_with_a_model_loaded", 0);
+        assert_eq!(ended.code(), Some(LEFT), "{ended}");
+    }
+    /// Quitting can find the decoder in the middle of a chunk with more waiting behind it.
+    /// A decode that starts while whisper.cpp is torn down crashes, a few times in a hundred,
+    /// so this leaves that way many times over. Run with `--ignored`.
+    #[test]
+    #[ignore = "requires VYRRA_TEST_MODELS_DIR"]
+    fn a_process_exits_cleanly_with_chunks_still_waiting() {
+        use std::time::{Duration, Instant};
+        if let Ok(turn) = std::env::var(CHILD) {
+            let decoder = loaded();
+            // A second of sound decoded over and over, as a queue of chunks would be.
+            let pcm: Vec<f32> = (0..16_000).map(|i| 0.3 * (i as f32 * 0.07).sin()).collect();
+            std::thread::spawn(move || {
+                loop {
+                    let _ = decoder.transcribe(&pcm, None);
+                }
+            });
+            // Each turn leaves at another moment of a decode.
+            let turn: u64 = turn.parse().unwrap();
+            std::thread::sleep(Duration::from_millis(250 + 7 * turn));
+            engine::retire(Instant::now());
+            std::process::exit(LEFT);
+        }
+        for turn in 0..40 {
+            let ended = child("a_process_exits_cleanly_with_chunks_still_waiting", turn);
+            assert_eq!(ended.code(), Some(LEFT), "turn {turn}: {ended}");
+        }
     }
     #[test]
     fn manifest_has_unique_files_and_matches_language_and_translation_choices() {
