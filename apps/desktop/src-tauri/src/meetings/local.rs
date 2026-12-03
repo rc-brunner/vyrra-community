@@ -43,6 +43,7 @@ struct RemoteAudio(std::ptr::NonNull<std::ffi::c_void>);
 unsafe extern "C" {
     fn vyrra_meeting_audio_open(
         id: *const std::ffi::c_char,
+        again: bool,
         refused: *mut bool,
     ) -> *mut std::ffi::c_void;
     fn vyrra_meeting_audio_read(
@@ -87,11 +88,13 @@ impl RemoteAudio {
     fn returns(error: &str) -> bool {
         error != AUDIO_REFUSED && error != AUDIO_ENDED
     }
-    fn open(source: &str) -> Result<Self> {
+    /// `again` is set when notes that already asked for the capture are opening it once more.
+    /// Only ScreenCaptureKit's own word counts as a refusal then.
+    fn open(source: &str, again: bool) -> Result<Self> {
         let id = std::ffi::CString::new(source).map_err(|_| "Unknown meeting audio source.")?;
         let mut refused = false;
         // Swift retains the stream until Drop.
-        let handle = unsafe { vyrra_meeting_audio_open(id.as_ptr(), &mut refused) };
+        let handle = unsafe { vyrra_meeting_audio_open(id.as_ptr(), again, &mut refused) };
         let opened = std::ptr::NonNull::new(handle).map(Self);
         // A failure that isn't a refusal, such as a meeting app that isn't open, says nothing
         // about access.
@@ -130,7 +133,7 @@ impl RemoteAudio {
     fn returns(_error: &str) -> bool {
         cfg!(target_os = "windows")
     }
-    fn open(_source: &str) -> Result<Self> {
+    fn open(_source: &str, _again: bool) -> Result<Self> {
         #[cfg(target_os = "windows")]
         {
             Microphone::loopback().map(Self)
@@ -612,10 +615,18 @@ const ATTEMPT_LIMIT: Duration = Duration::from_secs(20);
 /// How many attempts may wait on the system at once. While it answers none of them, more would
 /// only wait with them.
 const ATTEMPTS_AT_ONCE: usize = 3;
+/// How often one more attempt is made while that many wait. The system may answer a new one
+/// though it never answers those.
+const RETRY_STUCK: Duration = Duration::from_secs(5 * 60);
 /// A source that has been open this long has settled. One that stops sooner is not opened again
 /// every second.
 const STEADY: Duration = Duration::from_secs(30);
 const UNANSWERED: &str = "The audio device did not answer.";
+/// How long a microphone that was being heard may give nothing before it counts as stopped. A
+/// running microphone delivers silence too, many times a second.
+const STALL: Duration = Duration::from_secs(3);
+/// The same words the microphone uses when its device reports the disconnection itself.
+const STALLED: &str = "The audio device disconnected.";
 
 /// How long to wait before opening a source again: a second after it stops, then twice as long
 /// after each attempt that fails or does not last, up to eight seconds.
@@ -638,6 +649,8 @@ struct Reopen<T> {
     failures: u32,
     /// Held by every attempt until it ends, the ones left behind too.
     running: Arc<()>,
+    /// When the last attempt began.
+    began: Option<Instant>,
 }
 impl<T: Send + 'static> Reopen<T> {
     fn new(open: impl Fn() -> Result<T> + Send + Sync + 'static) -> Self {
@@ -647,6 +660,7 @@ impl<T: Send + 'static> Reopen<T> {
             attempt: None,
             failures: 0,
             running: Arc::new(()),
+            began: None,
         }
     }
     /// The source stopped at `now`. `steady` is whether it had settled. One that keeps stopping
@@ -673,16 +687,19 @@ impl<T: Send + 'static> Reopen<T> {
     /// one has failed.
     fn poll(&mut self, now: Instant) -> Option<Result<T>> {
         if let Some((answer, began)) = &self.attempt {
-            let result = match answer.try_recv() {
-                Ok(result) => result,
+            let (result, late) = match answer.try_recv() {
+                Ok(result) => (result, false),
                 Err(mpsc::TryRecvError::Empty) if now.duration_since(*began) < ATTEMPT_LIMIT => {
                     return None;
                 }
-                // It hangs, or its thread died. A source it still opens is closed by that thread
-                // when it finds nobody waiting.
-                Err(_) => Err(UNANSWERED),
+                // It hangs, or its thread died.
+                Err(_) => (Err(UNANSWERED), true),
             };
-            self.attempt = None;
+            // A source the attempt opens after all is closed by its own thread when it finds
+            // nobody waiting. One that arrives just now is closed away from this loop too.
+            if let (true, Some((answer, _))) = (late, self.attempt.take()) {
+                release(answer);
+            }
             match result {
                 Ok(_) => self.due = None,
                 Err(_) => self.failed(now),
@@ -690,7 +707,10 @@ impl<T: Send + 'static> Reopen<T> {
             return Some(result);
         }
         // `running` counts this struct's own hold as well.
-        let room = Arc::strong_count(&self.running) <= ATTEMPTS_AT_ONCE;
+        let room = Arc::strong_count(&self.running) <= ATTEMPTS_AT_ONCE
+            || self
+                .began
+                .is_none_or(|at| now.duration_since(at) >= RETRY_STUCK);
         if room && self.due.is_some_and(|due| now >= due) {
             let (send, answer) = mpsc::channel();
             let (open, running) = (self.open.clone(), self.running.clone());
@@ -701,7 +721,10 @@ impl<T: Send + 'static> Reopen<T> {
                     drop(running);
                 });
             match attempt {
-                Ok(_) => self.attempt = Some((answer, now)),
+                Ok(_) => {
+                    self.attempt = Some((answer, now));
+                    self.began = Some(now);
+                }
                 Err(_) => self.failed(now),
             }
         }
@@ -756,6 +779,11 @@ struct Side<T> {
     /// The last attempt was turned down for good, and that is being asked once more. A service
     /// that has just restarted may not give its last word first.
     doubted: bool,
+    /// How long the source may give nothing, once it was heard, before it counts as stopped.
+    /// None for a source that is quiet whenever nothing plays.
+    stall: Option<Duration>,
+    /// When the source last gave anything. None until it has, since it was opened or paused.
+    heard: Option<Instant>,
 }
 impl<T: Sound> Side<T> {
     /// `first` is the source as the notes opened it, or why they could not.
@@ -782,7 +810,35 @@ impl<T: Sound> Side<T> {
             again,
             returns,
             doubted: false,
+            stall: None,
+            heard: None,
         }
+    }
+    /// For a source that delivers all the time while it runs, silence included. If it was heard
+    /// and then gives nothing for `limit`, its device is gone. A device that is unplugged does
+    /// not always say so: on macOS the default microphone just stops delivering.
+    fn stalls_after(mut self, limit: Duration) -> Self {
+        self.stall = Some(limit);
+        self
+    }
+    /// The source is paused on purpose. Its silence counts again once it has been heard after
+    /// the pause: a headset can take seconds to start delivering, then as when it is opened.
+    fn rest(&mut self) {
+        self.heard = None;
+    }
+    /// The source stopped at `now`. It is closed, and opened again unless the reason is final.
+    fn lose(&mut self, error: &'static str, now: Instant) -> Turn {
+        if let Some(source) = self.source.take() {
+            release(source);
+        }
+        self.missing = Some(error);
+        if (self.returns)(error) {
+            let steady = now.duration_since(self.opened) >= STEADY;
+            self.again.lost(now, steady);
+        } else {
+            self.again.stop();
+        }
+        Turn::Lost
     }
     /// What the source heard since the last tick, and whether it stopped or came back on this one.
     fn tick(&mut self, now: Instant) -> (Vec<f32>, Turn) {
@@ -794,6 +850,7 @@ impl<T: Sound> Side<T> {
                     self.missing = None;
                     self.opened = now;
                     self.doubted = false;
+                    self.heard = None;
                     turn = Turn::Back;
                 }
                 // This answer is final once it is given twice in a row, and says more than that
@@ -816,20 +873,20 @@ impl<T: Sound> Side<T> {
             None => return (Vec::new(), turn),
         };
         match heard {
-            Ok(samples) => (samples, turn),
-            Err(error) => {
-                if let Some(source) = self.source.take() {
-                    release(source);
-                }
-                self.missing = Some(error);
-                if (self.returns)(error) {
-                    let steady = now.duration_since(self.opened) >= STEADY;
-                    self.again.lost(now, steady);
-                } else {
-                    self.again.stop();
-                }
-                (Vec::new(), Turn::Lost)
+            Ok(samples) if !samples.is_empty() => {
+                self.heard = Some(now);
+                (samples, turn)
             }
+            Ok(samples) => {
+                let silent = self.heard.map(|at| now.duration_since(at));
+                match (self.stall, silent) {
+                    (Some(limit), Some(silent)) if silent >= limit => {
+                        (Vec::new(), self.lose(STALLED, now))
+                    }
+                    _ => (samples, turn),
+                }
+            }
+            Err(error) => (Vec::new(), self.lose(error, now)),
         }
     }
 }
@@ -857,16 +914,19 @@ pub fn run(app: &AppHandle, state: &Meetings, plan: &Plan) -> Result<()> {
     } else {
         plan.source.as_str()
     };
-    let remote = RemoteAudio::open(source);
+    let remote = RemoteAudio::open(source, false);
     if let (Err(error), Err(_)) = (&mic, &remote) {
         return Err(*error);
     }
     // A source that is missing, or stops later, is opened again while the notes run.
     let begun = Instant::now();
     let mut me = Side::new(mic, Microphone::open, |_| true, begun);
+    if cfg!(target_os = "macos") {
+        me = me.stalls_after(STALL);
+    }
     let mut them = {
         let source = source.to_owned();
-        let open = move || RemoteAudio::open(&source);
+        let open = move || RemoteAudio::open(&source, true);
         Side::new(remote, open, RemoteAudio::returns, begun)
     };
     // The call's reason goes first: without it the notes hold one side of the conversation.
@@ -945,6 +1005,9 @@ pub fn run(app: &AppHandle, state: &Meetings, plan: &Plan) -> Result<()> {
             });
         }
         let now = Instant::now();
+        if paused {
+            me.rest();
+        }
         let (mine, my_turn) = me.tick(now);
         let (theirs, their_turn) = them.tick(now);
         if my_turn == Turn::Back {
@@ -1529,12 +1592,13 @@ mod tests {
                 .all(|w| words.contains(w))
         );
     }
-    /// A source for tests. It gives one sample a tick until its desk stops it.
+    /// A source for tests. It gives one sample a tick until its desk hushes or stops it.
     struct Fake(Desk);
     impl Sound for Fake {
         fn drain(&self) -> Result<Vec<f32>> {
             match *self.0.stopped.lock().unwrap() {
                 Some(reason) => Err(reason),
+                None if self.0.hushed.load(Ordering::Acquire) => Ok(Vec::new()),
                 None => Ok(vec![0.5]),
             }
         }
@@ -1549,6 +1613,8 @@ mod tests {
     struct Desk {
         /// Why the source that is open has stopped.
         stopped: Arc<Mutex<Option<&'static str>>>,
+        /// While set, a source gives nothing and reports nothing.
+        hushed: Arc<AtomicBool>,
         /// What the next attempts to open a source are told, first one first. With nothing left
         /// they open one.
         answers: Arc<Mutex<VecDeque<&'static str>>>,
@@ -1578,6 +1644,9 @@ mod tests {
         }
         fn stop(&self, reason: &'static str) {
             *self.stopped.lock().unwrap() = Some(reason);
+        }
+        fn hush(&self, hushed: bool) {
+            self.hushed.store(hushed, Ordering::Release);
         }
         fn hang(&self, hung: bool) {
             *self.hung.0.lock().unwrap() = hung;
@@ -1786,33 +1855,104 @@ mod tests {
         let start = Instant::now();
         let mut side = Side::new(Err("Away."), desk.opener(), |_| true, start);
         desk.hang(true);
-        let mut now = start;
+        let (mut now, mut began) = (start, start);
         for count in 1..=ATTEMPTS_AT_ONCE {
             now += patience(count as u32 - 1);
+            began = now;
             assert_eq!(side.tick(now), (vec![], Turn::Same));
             assert!(side.again.attempt.is_some(), "attempt {count} begins");
             desk.attempted(count);
             now += ATTEMPT_LIMIT;
             assert_eq!(side.tick(now), (vec![], Turn::Same));
-            assert!(
-                side.again.attempt.is_none(),
-                "attempt {count} is left behind"
-            );
+            assert!(side.again.attempt.is_none(), "attempt {count} is left");
         }
         // The system answers none of them, and one more would only wait with them.
         now += SECOND * 60;
         assert_eq!(side.tick(now), (vec![], Turn::Same));
         assert!(side.again.attempt.is_none());
         assert_eq!(desk.attempts(), ATTEMPTS_AT_ONCE);
+        // One more is made every five minutes all the same. A service that has come back may
+        // answer a new attempt though it never answers the old ones.
+        now = began + RETRY_STUCK;
+        assert_eq!(side.tick(now - TENTH), (vec![], Turn::Same));
+        assert!(side.again.attempt.is_none());
+        assert_eq!(side.tick(now), (vec![], Turn::Same));
+        assert!(side.again.attempt.is_some());
+        desk.attempted(ATTEMPTS_AT_ONCE + 1);
+        now += ATTEMPT_LIMIT;
+        assert_eq!(side.tick(now), (vec![], Turn::Same));
+        now += SECOND * 60;
+        assert_eq!(side.tick(now), (vec![], Turn::Same));
+        assert!(side.again.attempt.is_none());
         // Once it answers, each closes what it opened and the next attempt is made.
         desk.hang(false);
-        desk.closed(ATTEMPTS_AT_ONCE);
+        desk.closed(ATTEMPTS_AT_ONCE + 1);
         until("the attempts to end", || {
             Arc::strong_count(&side.again.running) == 1
         });
         assert_eq!(settle(&mut side, now), Turn::Back);
-        assert_eq!(desk.attempts(), ATTEMPTS_AT_ONCE + 1);
+        assert_eq!(desk.attempts(), ATTEMPTS_AT_ONCE + 2);
         assert_eq!(side.tick(now + TENTH), (vec![0.5], Turn::Same));
+    }
+    #[test]
+    fn a_microphone_that_goes_silent_is_opened_again() {
+        // On macOS the default microphone reports nothing when it is unplugged or its headset
+        // switches off. It stops delivering, and the notes went on without that side.
+        let desk = Desk::default();
+        let begun = Instant::now();
+        let mut side = Side::new(desk.open(), desk.opener(), |_| true, begun).stalls_after(STALL);
+        let mut now = begun + STEADY;
+        assert_eq!(side.tick(now), (vec![0.5], Turn::Same));
+        desk.hush(true);
+        assert_eq!(side.tick(now + STALL - TENTH), (vec![], Turn::Same));
+        now += STALL;
+        assert_eq!(side.tick(now), (vec![], Turn::Lost));
+        assert_eq!(side.missing, Some(STALLED));
+        desk.closed(1);
+        // It is opened again like a source that said it stopped, on the microphone there is now.
+        desk.hush(false);
+        assert_eq!(settle(&mut side, now + SECOND - TENTH), Turn::Same);
+        now += SECOND;
+        assert_eq!(settle(&mut side, now), Turn::Back);
+        assert_eq!(side.tick(now + TENTH), (vec![0.5], Turn::Same));
+    }
+    #[test]
+    fn silence_counts_only_against_a_source_that_was_heard_and_is_running() {
+        let begun = Instant::now();
+        // A microphone that has given nothing yet may still be starting. A headset takes seconds.
+        let desk = Desk::default();
+        desk.hush(true);
+        let mut side = Side::new(desk.open(), desk.opener(), |_| true, begun).stalls_after(STALL);
+        let mut now = begun + STALL * 20;
+        assert_eq!(side.tick(now), (vec![], Turn::Same));
+        // Paused notes pause the microphone. Its silence counts again once it is heard after
+        // the pause, however long it takes to start.
+        desk.hush(false);
+        assert_eq!(side.tick(now), (vec![0.5], Turn::Same));
+        desk.hush(true);
+        for _ in 0..50 {
+            now += SECOND;
+            side.rest();
+            assert_eq!(side.tick(now), (vec![], Turn::Same));
+        }
+        now += STALL * 20;
+        assert_eq!(side.tick(now), (vec![], Turn::Same));
+        desk.hush(false);
+        assert_eq!(side.tick(now), (vec![0.5], Turn::Same));
+        desk.hush(true);
+        assert_eq!(side.tick(now + STALL - TENTH), (vec![], Turn::Same));
+        now += STALL;
+        assert_eq!(side.tick(now), (vec![], Turn::Lost));
+        // The one opened in its place has not been heard yet either.
+        now += SECOND;
+        assert_eq!(settle(&mut side, now), Turn::Back);
+        assert_eq!(side.tick(now + STALL * 20), (vec![], Turn::Same));
+        // The call's audio is quiet whenever nobody speaks. It is never judged by its silence.
+        let desk = Desk::default();
+        let mut side = Side::new(desk.open(), desk.opener(), |_| true, begun);
+        assert_eq!(side.tick(begun), (vec![0.5], Turn::Same));
+        desk.hush(true);
+        assert_eq!(side.tick(begun + STALL * 100), (vec![], Turn::Same));
     }
     #[test]
     fn a_source_that_comes_back_keeps_time_without_carrying_the_silence() {

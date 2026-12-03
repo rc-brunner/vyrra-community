@@ -17,12 +17,14 @@ private final class MeetingAudio: NSObject, SCStreamOutput, SCStreamDelegate {
     var sum = 0.0
     var count = 0
 
-    func start(_ bundle: String) async throws {
+    func start(_ bundle: String, _ again: Bool) async throws {
         let content: SCShareableContent
         do { content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false) } catch {
             // macOS withholds this list from an app it refuses. Count any failure here as a refusal
-            // while macOS reports no access, in case a release reports it with another error.
-            refused = declined(error) || !CGPreflightScreenCaptureAccess()
+            // while macOS reports no access, in case a release reports it with another error. Not
+            // when notes are opening their capture again: what fails then is more likely the
+            // capture service on its way back, and only ScreenCaptureKit's own word is a refusal.
+            refused = declined(error) || (!again && !CGPreflightScreenCaptureAccess())
             throw error
         }
         guard let display = content.displays.first else { throw CocoaError(.fileNoSuchFile) }
@@ -76,11 +78,12 @@ private final class MeetingAudio: NSObject, SCStreamOutput, SCStreamDelegate {
 // A refusal can arrive with no prompt and with the switch in System Settings still on, because macOS
 // keeps the permission against the signature of the copy that first asked for it. Once macOS has
 // listed what can be captured, a later failure counts only if ScreenCaptureKit calls it a refusal.
+// `again` is set when notes that already asked for the capture are opening it once more.
 @_cdecl("vyrra_meeting_audio_open")
-public func openAudio(_ bundle: UnsafePointer<CChar>, _ refused: UnsafeMutablePointer<Bool>) -> UnsafeMutableRawPointer? {
+public func openAudio(_ bundle: UnsafePointer<CChar>, _ again: Bool, _ refused: UnsafeMutablePointer<Bool>) -> UnsafeMutableRawPointer? {
     let id = String(cString: bundle), result = DispatchSemaphore(value: 0), audio = MeetingAudio()
     Task {
-        do { try await audio.start(id) } catch { audio.failed = true }
+        do { try await audio.start(id, again) } catch { audio.failed = true }
         result.signal()
     }
     // The permission dialog belongs to the app. Keep this wait off the UI thread.
