@@ -128,79 +128,115 @@ describe("the live transcript", () => {
     expect(screen.getByText("No speech captured.")).toBeInTheDocument();
   });
 
+  /**
+   * jsdom lays nothing out, so this stands in for a layout. The view is `room.px` tall, over
+   * text that is 10 taller for each letter, and it can't be scrolled past either end.
+   */
+  function laidOut(view: HTMLElement) {
+    const room = { px: 300 };
+    let top = 0;
+    const height = () => 1000 + 10 * (view.textContent ?? "").length;
+    const within = (y: number) => Math.max(0, Math.min(y, height() - room.px));
+    Object.defineProperty(view, "scrollHeight", { configurable: true, get: height });
+    Object.defineProperty(view, "clientHeight", { configurable: true, get: () => room.px });
+    Object.defineProperty(view, "scrollTop", {
+      configurable: true,
+      get: () => (top = within(top)),
+      set: (y: number) => void (top = within(y)),
+    });
+    return room;
+  }
+
   it("follows new words until the reader scrolls up, and again once they are back at the end", () => {
     const saved = "[00:01] Me: Hello there.";
-    const said = (text: string) => [line("Them", "00:09", text, true)];
-    const { rerender } = render(<Transcript plan={plan(saved)} live lines={said("Shall")} />);
+    const { rerender } = render(<Transcript plan={plan(saved)} live lines={[]} />);
+    const say = (text: string) =>
+      rerender(<Transcript plan={plan(saved)} live lines={[line("Them", "00:09", text, true)]} />);
     const view = document.querySelector<HTMLElement>(".transcript-scroll")!;
-    // jsdom lays nothing out. The view is 300 tall over `height` of text.
-    let height = 1000;
-    Object.defineProperty(view, "scrollHeight", { configurable: true, get: () => height });
-    Object.defineProperty(view, "clientHeight", { configurable: true, get: () => 300 });
-    const end = () => height - 300;
+    const room = laidOut(view);
+    const end = () => view.scrollHeight - view.clientHeight;
+    /** The reader scrolls, and the page is told. */
     const scrollTo = (y: number) => {
       view.scrollTop = y;
       fireEvent.scroll(view);
     };
-    scrollTo(end());
+    say("Shall");
+    expect(view.scrollTop).toBe(end());
 
     // The reader scrolls up a little to read a line again. New words leave the view where it is.
     scrollTo(end() - 20);
-    height = 1040;
-    rerender(<Transcript plan={plan(saved)} live lines={said("Shall we")} />);
-    expect(view.scrollTop).toBe(680);
+    let at = view.scrollTop;
+    say("Shall we");
+    expect(view.scrollTop).toBe(at);
 
     // Back at the end, they are followed again.
     scrollTo(end());
-    height = 1100;
-    rerender(<Transcript plan={plan(saved)} live lines={said("Shall we start")} />);
-    expect(view.scrollTop).toBe(height);
+    say("Shall we start");
+    expect(view.scrollTop).toBe(end());
 
     // A line that gets shorter pulls the view up with it. That is not the reader scrolling.
-    scrollTo(end());
-    height = 1060;
-    scrollTo(end());
-    height = 1120;
-    rerender(<Transcript plan={plan(saved)} live lines={said("Shall we start?")} />);
-    expect(view.scrollTop).toBe(height);
+    say("Shall we");
+    fireEvent.scroll(view);
+    say("Shall we start?");
+    expect(view.scrollTop).toBe(end());
 
     // The reader scrolls up in the moment new words moved the view down. That counts too.
-    view.scrollTop = end();
     scrollTo(end() - 30);
-    height = 1160;
-    rerender(<Transcript plan={plan(saved)} live lines={said("Shall we start? Yes.")} />);
-    expect(view.scrollTop).toBe(790);
+    at = view.scrollTop;
+    say("Shall we start? Yes.");
+    expect(view.scrollTop).toBe(at);
 
     // The other order: the reader scrolls up, and new words arrive before the page is told.
     scrollTo(end());
     view.scrollTop = end() - 120;
-    height = 1200;
-    rerender(<Transcript plan={plan(saved)} live lines={said("Shall we start? Yes, let's.")} />);
-    expect(view.scrollTop).toBe(740);
+    at = view.scrollTop;
+    say("Shall we start? Yes, let's.");
+    expect(view.scrollTop).toBe(at);
     fireEvent.scroll(view);
-    height = 1240;
-    rerender(<Transcript plan={plan(saved)} live lines={said("Shall we start? Yes, let's go.")} />);
-    expect(view.scrollTop).toBe(740);
+    say("Shall we start? Yes, let's go.");
+    expect(view.scrollTop).toBe(at);
 
-    // A line that got shorter pulled the view up, and the page has not been told that either.
-    scrollTo(end());
-    height = 1180;
+    // Coming back to the end can go untold as well. The words are followed from there.
     view.scrollTop = end();
-    rerender(<Transcript plan={plan(saved)} live lines={said("Shall we start? Yes.")} />);
-    expect(view.scrollTop).toBe(height);
+    say("Shall we start? Yes, let's go. First");
+    expect(view.scrollTop).toBe(end());
+    fireEvent.scroll(view);
+    say("Shall we start? Yes, let's go. First the");
+    expect(view.scrollTop).toBe(end());
+
+    // A few pixels up are not the reader leaving. A trackpad settles like that at the end.
+    view.scrollTop = end() - 3;
+    say("Shall we start? Yes, let's go. First the plan");
+    expect(view.scrollTop).toBe(end());
+    fireEvent.scroll(view);
+    say("Shall we start? Yes, let's go. First the plan for");
+    expect(view.scrollTop).toBe(end());
+
+    // A view that grows taller is moved up to stay at its end. That is not the reader either.
+    at = view.scrollTop;
+    room.px = 350;
+    expect(view.scrollTop).toBe(at - 50);
+    say("Shall we start? Yes, let's go. First the plan for this");
+    expect(view.scrollTop).toBe(end());
+    fireEvent.scroll(view);
+
+    // Nor is a line that got shorter in one change, with new words in the next and nothing told.
+    say("Shall we start?");
+    say("Shall we start? Yes, let's go. First the plan for this week.");
+    expect(view.scrollTop).toBe(end());
   });
 
-  it("follows a view that is put on the page after the reader scrolled an earlier one", () => {
+  it("follows a view that is put on the page after the reader scrolled up in an earlier one", () => {
     const said = (text: string) => [line("Them", "00:09", text, true)];
-    const sized = (view: HTMLElement, height: () => number) => {
-      Object.defineProperty(view, "scrollHeight", { configurable: true, get: height });
-      Object.defineProperty(view, "clientHeight", { configurable: true, get: () => 300 });
-    };
     const { rerender } = render(<Transcript plan={plan("")} live lines={said("Shall")} />);
     const first = document.querySelector<HTMLElement>(".transcript-scroll")!;
-    sized(first, () => 1000);
-    first.scrollTop = 700;
+    laidOut(first);
+    first.scrollTop = first.scrollHeight;
     fireEvent.scroll(first);
+    first.scrollTop = 200;
+    fireEvent.scroll(first);
+    rerender(<Transcript plan={plan("")} live lines={said("Shall we")} />);
+    expect(first.scrollTop).toBe(200);
 
     // Nothing to show takes the view off the page. The next one starts at its top, unscrolled.
     rerender(<Transcript plan={plan("")} live lines={[]} />);

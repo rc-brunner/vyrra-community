@@ -16,10 +16,10 @@ const DAMAGED: &str =
 pub type Result<T> = std::result::Result<T, &'static str>;
 
 /// Held by what runs whisper.cpp: loading a model, every decode from its first check to its
-/// last line, and freeing a model that setup replaced. Whisper frees its GPU device as the
-/// process exits, and work on it then crashes the app on its way out. [`retire`] takes this
-/// for good first. Left outside: reading a language's name, and freeing a model that was
-/// removed by hand or that a note kept after it was replaced.
+/// last line, and freeing a model that setup replaced or did not keep. Whisper frees its GPU
+/// device as the process exits, and work on it then crashes the app on its way out. [`retire`]
+/// takes this for good first. Left outside: reading a language's name, and freeing a model
+/// that was removed by hand or that a note kept after it was replaced.
 static WHISPER: Mutex<()> = Mutex::new(());
 /// Set when the process is on its way out and whisper.cpp was still at work.
 static LEAVING: AtomicBool = AtomicBool::new(false);
@@ -82,7 +82,8 @@ pub fn prepare() {
 /// Keeps whisper.cpp unused from here on, for when the process is about to end. Work in
 /// progress has until `deadline` to finish. After that the decode under way is stopped at its
 /// next step, and whatever was waiting behind it never starts. If that step outlasts
-/// [`LAST_STEP`] too, the process ends here, without the teardown such work can't survive.
+/// [`LAST_STEP`] too, the process ends here, without the teardown such work can't survive
+/// and without whatever the caller had left to do.
 pub fn retire(deadline: Instant) {
     leave(deadline, LAST_STEP, 0);
 }
@@ -206,9 +207,15 @@ pub fn install_model(
     }
     file.flush().map_err(|_| "The model could not be saved.")?;
     let context = load_model(model, file.path(), &mut progress)?;
-    progress(Stage::Verifying, received)?;
-    file.persist(path)
-        .map_err(|_| "The verified model could not be installed.")?;
+    let installed = progress(Stage::Verifying, received).and_then(|()| {
+        file.persist(path)
+            .map_err(|_| "The verified model could not be installed.")
+    });
+    if let Err(error) = installed {
+        // Setup was canceled while the model loaded, or its file could not be put in place.
+        discard(context);
+        return Err(error);
+    }
     Ok(context)
 }
 
@@ -402,15 +409,29 @@ mod tests {
     }
 
     /// Whisper is still at work when the last wait runs out. Tearing the process down under it
-    /// crashes some of the time, so the process has to end on the spot instead.
+    /// crashes some of the time, so the process has to end on the spot instead: with the
+    /// status it was given, and without running what was kept for an exit.
     #[test]
     fn a_process_ends_on_the_spot_when_whisper_cannot_stop_in_time() {
         const CHILD: &str = "VYRRA_TEST_LEAVES_STUCK";
         const RETURNED: i32 = 44;
+        /// Stands for the teardown. An exit that runs it ends with this status instead.
+        #[cfg(unix)]
+        extern "C" fn teardown() {
+            end_now(45)
+        }
         if std::env::var_os(CHILD).is_some() {
+            #[cfg(unix)]
+            {
+                unsafe extern "C" {
+                    fn atexit(run: extern "C" fn()) -> std::ffi::c_int;
+                }
+                // SAFETY: `teardown` takes nothing and only ends the process.
+                assert_eq!(unsafe { atexit(teardown) }, 0);
+            }
             let _busy = whisper();
             leave(Instant::now(), Duration::from_millis(50), LEFT);
-            exit(RETURNED);
+            end_now(RETURNED);
         }
         let ended = child(
             "a_process_ends_on_the_spot_when_whisper_cannot_stop_in_time",

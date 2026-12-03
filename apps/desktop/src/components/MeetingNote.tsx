@@ -1,4 +1,4 @@
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Component, createRef, memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   ArrowLeft,
   ClipboardCopy,
@@ -162,30 +162,72 @@ const SavedTurns = memo(function SavedTurns({ turns }: { turns: TranscriptTurn[]
   return turns.map((turn, i) => <Turn key={i} turn={turn} />);
 });
 
+/** How near its end, in pixels, a view still counts as being there. */
+const AT_END = 8;
+
+/**
+ * The scrolling view of the transcript. While `on`, it keeps to its end as words arrive, until
+ * the reader scrolls up, and again once they are back at the end.
+ *
+ * A class, because React shows only a class the page as it is before a change. A scroll can
+ * show in the view before its event arrives. New words then move the end away, and how far
+ * from it the reader was can no longer be told.
+ */
+class Following extends Component<{ on: boolean; children: ReactNode }> {
+  private view = createRef<HTMLDivElement>();
+  private following = true;
+  /** Where the view was when it was last looked at. A view that got shorter has not moved up. */
+  private top = 0;
+
+  /** Takes in where the reader is: when they scroll, and before the page changes under them. */
+  private look = () => {
+    const el = this.view.current;
+    if (!el) return;
+    // A line that gets shorter moves the view up too, but leaves it at the end.
+    if (el.scrollHeight - el.scrollTop - el.clientHeight < AT_END) this.following = true;
+    else if (el.scrollTop < this.top) this.following = false;
+    this.top = el.scrollTop;
+  };
+
+  private keepUp() {
+    const el = this.view.current;
+    if (!el || !this.props.on || !this.following) return;
+    el.scrollTop = el.scrollHeight;
+    // The scroll that follows is measured from here, not from where the view was before.
+    this.top = el.scrollTop;
+  }
+
+  componentDidMount() {
+    this.keepUp();
+  }
+
+  getSnapshotBeforeUpdate() {
+    this.look();
+    return null;
+  }
+
+  componentDidUpdate() {
+    this.keepUp();
+  }
+
+  render() {
+    return (
+      <div
+        ref={this.view}
+        className="transcript-scroll"
+        aria-live={this.props.on ? "polite" : "off"}
+        onScroll={this.look}
+      >
+        {this.props.children}
+      </div>
+    );
+  }
+}
+
 /** The saved transcript, followed while notes run by the lines that are still being said. */
 export function Transcript({ plan, live, lines }: { plan: MeetingPlan; live: boolean; lines: LiveLine[] }) {
   const turns = useMemo(() => transcriptTurns(plan.transcript), [plan.transcript]);
   const unsaved = unsavedTurns(turns, lines);
-  const scroller = useRef<HTMLDivElement>(null);
-  // New words are followed until the reader scrolls up, and again once they are back at the end.
-  const following = useRef(true);
-  const top = useRef(0);
-  const seen = useRef<HTMLDivElement | null>(null);
-  useLayoutEffect(() => {
-    const el = scroller.current;
-    if (!live || !el) return;
-    // Nobody has scrolled a view that was only just put on the page.
-    if (seen.current !== el) top.current = el.scrollTop;
-    seen.current = el;
-    // A scroll up can get here before its event does. It shows as a view that moved up and is
-    // no longer at the end. A line that got shorter moves the view up too, but leaves it there.
-    if (el.scrollTop < top.current && el.scrollHeight - el.scrollTop - el.clientHeight >= 8)
-      following.current = false;
-    if (!following.current) return;
-    el.scrollTop = el.scrollHeight;
-    // The scroll that follows is measured from here, not from where the view was before.
-    top.current = el.scrollTop;
-  }, [plan.transcript, live, lines]);
   if (!turns.length && !unsaved.length)
     return (
       <p className="p-4 text-sm leading-6 text-ink-soft">
@@ -193,23 +235,12 @@ export function Transcript({ plan, live, lines }: { plan: MeetingPlan; live: boo
       </p>
     );
   return (
-    <div
-      ref={scroller}
-      className="transcript-scroll"
-      aria-live={live ? "polite" : "off"}
-      onScroll={(e) => {
-        const el = e.currentTarget;
-        // A line that gets shorter moves the view up too, but leaves it at the end.
-        if (el.scrollHeight - el.scrollTop - el.clientHeight < 8) following.current = true;
-        else if (el.scrollTop < top.current) following.current = false;
-        top.current = el.scrollTop;
-      }}
-    >
+    <Following on={live}>
       <SavedTurns turns={turns} />
       {unsaved.map((turn, i) => (
         <Turn key={i} turn={turn} live continues={i === 0 && turns.at(-1)?.who === turn.who} />
       ))}
-    </div>
+    </Following>
   );
 }
 

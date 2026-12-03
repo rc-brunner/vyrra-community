@@ -172,23 +172,24 @@ impl Dictation {
         };
         let mut s = self.lock();
         let canceled = s.model_job.take().is_some_and(|j| j.cancel);
-        // The models this leaves without a user: the one replaced, or one loaded for nothing.
-        let (mut replaced, mut spare) = (None, None);
+        // The model this leaves without a user: the one replaced, or one loaded for nothing.
+        let mut unused = None;
         let result = if canceled {
-            spare = loaded.ok();
+            unused = loaded.ok().map(Arc::new);
             Err("Model setup canceled.")
         } else {
             loaded.and_then(|context| {
+                let context = Arc::new(context);
                 let chosen = library::update(&self.dir, |db| {
                     model.check_options(&db.options)?;
                     db.speech_model = model.id.into();
                     Ok(())
                 });
                 if let Err(error) = chosen {
-                    spare = Some(context);
+                    unused = Some(context);
                     return Err(error);
                 }
-                replaced = s.engine.replace(Arc::new(context));
+                unused = s.engine.replace(context);
                 s.active = Some(model);
                 Ok(())
             })
@@ -204,7 +205,10 @@ impl Dictation {
             s.error = Some(msg.into());
         }
         drop(s);
-        engine::discard((replaced, spare));
+        // Freeing waits for whisper's turn. With nothing to free there is nothing to wait for.
+        if let Some(model) = unused {
+            engine::discard(model);
+        }
         result
     }
     fn remove_model(&self, model: &SpeechModel) -> Result<()> {
@@ -331,6 +335,8 @@ mod tests {
     use std::collections::HashSet;
     /// A status no test run ends with, so a child that never reached its exit can't pass for one.
     const LEFT: i32 = 42;
+    /// The status of a child that had to end on the spot, without its teardown.
+    const CUT: i32 = 41;
     /// Runs one of the tests below again in a process of its own, with `CHILD` set to `turn`,
     /// and says how that process ended.
     fn child(test: &str, turn: usize) -> std::process::ExitStatus {
@@ -374,12 +380,14 @@ mod tests {
         });
         let turn: u64 = turn.parse().unwrap();
         std::thread::sleep(Duration::from_millis(250 + 7 * turn));
-        engine::leave(Instant::now(), last_step, LEFT);
+        engine::leave(Instant::now(), last_step, CUT);
         std::process::exit(LEFT)
     }
     /// Quitting can find the decoder in the middle of a chunk with more waiting behind it.
     /// A decode that starts while whisper.cpp is torn down crashes, a few times in a hundred,
-    /// so this leaves that way many times over. Run with `--ignored`.
+    /// so this leaves that way many times over. Each time the decode under way has to stop in
+    /// the time it is given, and the process to go through its whole teardown. Run with
+    /// `--ignored`.
     #[test]
     #[ignore = "requires VYRRA_TEST_MODELS_DIR"]
     fn a_process_exits_cleanly_with_chunks_still_waiting() {
@@ -400,13 +408,20 @@ mod tests {
         if let Ok(turn) = std::env::var(CHILD) {
             leave_mid_decode(&turn, std::time::Duration::ZERO);
         }
+        let mut cut = 0;
         for turn in 0..40 {
             let ended = child(
                 "a_process_exits_cleanly_when_a_decode_cannot_stop_in_time",
                 turn,
             );
-            assert_eq!(ended.code(), Some(LEFT), "turn {turn}: {ended}");
+            match ended.code() {
+                Some(CUT) => cut += 1,
+                // Whisper was between two decodes, and free to take.
+                Some(LEFT) => {}
+                _ => panic!("turn {turn}: {ended}"),
+            }
         }
+        assert!(cut > 0, "no quit met a decode it had to cut off");
     }
     #[test]
     fn manifest_has_unique_files_and_matches_language_and_translation_choices() {
