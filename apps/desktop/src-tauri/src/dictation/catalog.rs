@@ -172,16 +172,23 @@ impl Dictation {
         };
         let mut s = self.lock();
         let canceled = s.model_job.take().is_some_and(|j| j.cancel);
+        // The models this leaves without a user: the one replaced, or one loaded for nothing.
+        let (mut replaced, mut spare) = (None, None);
         let result = if canceled {
+            spare = loaded.ok();
             Err("Model setup canceled.")
         } else {
             loaded.and_then(|context| {
-                library::update(&self.dir, |db| {
+                let chosen = library::update(&self.dir, |db| {
                     model.check_options(&db.options)?;
                     db.speech_model = model.id.into();
                     Ok(())
-                })?;
-                s.engine = Some(Arc::new(context));
+                });
+                if let Err(error) = chosen {
+                    spare = Some(context);
+                    return Err(error);
+                }
+                replaced = s.engine.replace(Arc::new(context));
                 s.active = Some(model);
                 Ok(())
             })
@@ -196,6 +203,8 @@ impl Dictation {
         {
             s.error = Some(msg.into());
         }
+        drop(s);
+        engine::discard((replaced, spare));
         result
     }
     fn remove_model(&self, model: &SpeechModel) -> Result<()> {
@@ -351,30 +360,51 @@ mod tests {
         let ended = child("a_process_exits_cleanly_with_a_model_loaded", 0);
         assert_eq!(ended.code(), Some(LEFT), "{ended}");
     }
+    /// The child's side of the two tests below. Decodes a second of sound over and over, as a
+    /// queue of chunks would be, and leaves at a moment of a decode that `turn` picks. The
+    /// decode that is told to stop gets `last_step` to do it.
+    fn leave_mid_decode(turn: &str, last_step: std::time::Duration) -> ! {
+        use std::time::{Duration, Instant};
+        let decoder = loaded();
+        let pcm: Vec<f32> = (0..16_000).map(|i| 0.3 * (i as f32 * 0.07).sin()).collect();
+        std::thread::spawn(move || {
+            loop {
+                let _ = decoder.transcribe(&pcm, None);
+            }
+        });
+        let turn: u64 = turn.parse().unwrap();
+        std::thread::sleep(Duration::from_millis(250 + 7 * turn));
+        engine::leave(Instant::now(), last_step, LEFT);
+        std::process::exit(LEFT)
+    }
     /// Quitting can find the decoder in the middle of a chunk with more waiting behind it.
     /// A decode that starts while whisper.cpp is torn down crashes, a few times in a hundred,
     /// so this leaves that way many times over. Run with `--ignored`.
     #[test]
     #[ignore = "requires VYRRA_TEST_MODELS_DIR"]
     fn a_process_exits_cleanly_with_chunks_still_waiting() {
-        use std::time::{Duration, Instant};
         if let Ok(turn) = std::env::var(CHILD) {
-            let decoder = loaded();
-            // A second of sound decoded over and over, as a queue of chunks would be.
-            let pcm: Vec<f32> = (0..16_000).map(|i| 0.3 * (i as f32 * 0.07).sin()).collect();
-            std::thread::spawn(move || {
-                loop {
-                    let _ = decoder.transcribe(&pcm, None);
-                }
-            });
-            // Each turn leaves at another moment of a decode.
-            let turn: u64 = turn.parse().unwrap();
-            std::thread::sleep(Duration::from_millis(250 + 7 * turn));
-            engine::retire(Instant::now());
-            std::process::exit(LEFT);
+            leave_mid_decode(&turn, std::time::Duration::from_secs(2));
         }
         for turn in 0..40 {
             let ended = child("a_process_exits_cleanly_with_chunks_still_waiting", turn);
+            assert_eq!(ended.code(), Some(LEFT), "turn {turn}: {ended}");
+        }
+    }
+    /// The same quit, when the decode under way can't stop in the time it is given. A decode
+    /// still running while whisper.cpp is torn down crashes some of the time as well, so the
+    /// process has to end without that teardown. Run with `--ignored`.
+    #[test]
+    #[ignore = "requires VYRRA_TEST_MODELS_DIR"]
+    fn a_process_exits_cleanly_when_a_decode_cannot_stop_in_time() {
+        if let Ok(turn) = std::env::var(CHILD) {
+            leave_mid_decode(&turn, std::time::Duration::ZERO);
+        }
+        for turn in 0..40 {
+            let ended = child(
+                "a_process_exits_cleanly_when_a_decode_cannot_stop_in_time",
+                turn,
+            );
             assert_eq!(ended.code(), Some(LEFT), "turn {turn}: {ended}");
         }
     }

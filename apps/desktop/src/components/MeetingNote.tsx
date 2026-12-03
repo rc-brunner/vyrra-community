@@ -170,9 +170,18 @@ export function Transcript({ plan, live, lines }: { plan: MeetingPlan; live: boo
   // New words are followed until the reader scrolls up, and again once they are back at the end.
   const following = useRef(true);
   const top = useRef(0);
+  const seen = useRef<HTMLDivElement | null>(null);
   useLayoutEffect(() => {
     const el = scroller.current;
-    if (!live || !el || !following.current) return;
+    if (!live || !el) return;
+    // Nobody has scrolled a view that was only just put on the page.
+    if (seen.current !== el) top.current = el.scrollTop;
+    seen.current = el;
+    // A scroll up can get here before its event does. It shows as a view that moved up and is
+    // no longer at the end. A line that got shorter moves the view up too, but leaves it there.
+    if (el.scrollTop < top.current && el.scrollHeight - el.scrollTop - el.clientHeight >= 8)
+      following.current = false;
+    if (!following.current) return;
     el.scrollTop = el.scrollHeight;
     // The scroll that follows is measured from here, not from where the view was before.
     top.current = el.scrollTop;

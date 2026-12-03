@@ -15,9 +15,11 @@ const DAMAGED: &str =
     "The speech model failed its integrity check. Download it again or import the matching file.";
 pub type Result<T> = std::result::Result<T, &'static str>;
 
-/// Held by everything that runs whisper.cpp: loading a model, and every decode. Whisper frees its
-/// GPU device as the process exits, and work that starts on it then crashes the app on its way
-/// out. [`retire`] takes this for good first.
+/// Held by what runs whisper.cpp: loading a model, every decode from its first check to its
+/// last line, and freeing a model that setup replaced. Whisper frees its GPU device as the
+/// process exits, and work on it then crashes the app on its way out. [`retire`] takes this
+/// for good first. Left outside: reading a language's name, and freeing a model that was
+/// removed by hand or that a note kept after it was replaced.
 static WHISPER: Mutex<()> = Mutex::new(());
 /// Set when the process is on its way out and whisper.cpp was still at work.
 static LEAVING: AtomicBool = AtomicBool::new(false);
@@ -79,15 +81,41 @@ pub fn prepare() {
 
 /// Keeps whisper.cpp unused from here on, for when the process is about to end. Work in
 /// progress has until `deadline` to finish. After that the decode under way is stopped at its
-/// next step, and whatever was waiting behind it never starts.
+/// next step, and whatever was waiting behind it never starts. If that step outlasts
+/// [`LAST_STEP`] too, the process ends here, without the teardown such work can't survive.
 pub fn retire(deadline: Instant) {
+    leave(deadline, LAST_STEP, 0);
+}
+
+/// [`retire`], with the wait for the last step, and the status of a process that has to end
+/// on the spot, left to the caller. A test reaches that end with them and tells it apart.
+pub(super) fn leave(deadline: Instant, last_step: Duration, status: i32) {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
-        if !hold(deadline) {
-            LEAVING.store(true, Ordering::Release);
-            hold(Instant::now() + LAST_STEP);
+        if hold(deadline) {
+            return;
+        }
+        LEAVING.store(true, Ordering::Release);
+        if !hold(Instant::now() + last_step) {
+            end_now(status);
         }
     });
+}
+
+/// Ends the process without running what the C and C++ runtimes keep for an exit. Whisper's
+/// own teardown is among that, and it crashes under work that is still running.
+fn end_now(status: i32) -> ! {
+    unsafe extern "C" {
+        fn _exit(status: std::ffi::c_int) -> !;
+    }
+    // SAFETY: `_exit` takes a number and does not come back.
+    unsafe { _exit(status) }
+}
+
+/// Frees a model nothing uses any more, in its turn like the rest of whisper.cpp's work.
+pub fn discard<T>(model: T) {
+    let _turn = whisper();
+    drop(model);
 }
 
 pub fn load_model(
@@ -251,6 +279,8 @@ pub fn transcribe_heard(
     audio: &[f32],
     options: &SpeechOptions,
 ) -> Result<(String, Option<&'static str>)> {
+    // Before anything else: the check below already reads a table whisper.cpp keeps.
+    let turn = whisper();
     options.validate()?;
     // Silence and very short clicks otherwise cause Whisper to invent a closing phrase.
     if audio.len() < 3_200
@@ -277,7 +307,6 @@ pub fn transcribe_heard(
     }
     // SAFETY: the callback reads one static and is given no data.
     unsafe { params.set_abort_callback(Some(leaving)) };
-    let turn = whisper();
     let mut state = model
         .create_state()
         .map_err(|_| "The device could not allocate memory for transcription.")?;
@@ -326,7 +355,19 @@ pub fn transcribe_heard(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::process::{Command, Stdio, exit};
+    use std::process::{Command, ExitStatus, Stdio, exit};
+
+    /// A status no test run ends with, so a child that never got to its end can't pass for one.
+    const LEFT: i32 = 42;
+    /// Runs one of the tests below again in a process of its own, with `flag` set.
+    fn child(test: &str, flag: &str) -> ExitStatus {
+        Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &format!("dictation::engine::tests::{test}")])
+            .env(flag, "1")
+            .stdout(Stdio::null())
+            .status()
+            .unwrap()
+    }
 
     /// Whisper is busy when the process starts to leave, and more work waits behind it. That
     /// work must never get its turn, because whisper.cpp is torn down from then on. Leaving is
@@ -334,7 +375,6 @@ mod tests {
     #[test]
     fn work_waiting_for_its_turn_never_starts_once_the_process_leaves() {
         const CHILD: &str = "VYRRA_TEST_LEAVES_BUSY";
-        const LEFT: i32 = 42;
         const STARTED: i32 = 43;
         if std::env::var_os(CHILD).is_some() {
             let busy = whisper();
@@ -354,13 +394,28 @@ mod tests {
             std::thread::sleep(Duration::from_millis(300));
             exit(LEFT);
         }
-        let this = "dictation::engine::tests::work_waiting_for_its_turn_never_starts_once_the_process_leaves";
-        let ended = Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", this])
-            .env(CHILD, "1")
-            .stdout(Stdio::null())
-            .status()
-            .unwrap();
+        let ended = child(
+            "work_waiting_for_its_turn_never_starts_once_the_process_leaves",
+            CHILD,
+        );
+        assert_eq!(ended.code(), Some(LEFT), "{ended}");
+    }
+
+    /// Whisper is still at work when the last wait runs out. Tearing the process down under it
+    /// crashes some of the time, so the process has to end on the spot instead.
+    #[test]
+    fn a_process_ends_on_the_spot_when_whisper_cannot_stop_in_time() {
+        const CHILD: &str = "VYRRA_TEST_LEAVES_STUCK";
+        const RETURNED: i32 = 44;
+        if std::env::var_os(CHILD).is_some() {
+            let _busy = whisper();
+            leave(Instant::now(), Duration::from_millis(50), LEFT);
+            exit(RETURNED);
+        }
+        let ended = child(
+            "a_process_ends_on_the_spot_when_whisper_cannot_stop_in_time",
+            CHILD,
+        );
         assert_eq!(ended.code(), Some(LEFT), "{ended}");
     }
 }

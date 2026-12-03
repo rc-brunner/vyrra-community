@@ -170,6 +170,49 @@ describe("the live transcript", () => {
     height = 1160;
     rerender(<Transcript plan={plan(saved)} live lines={said("Shall we start? Yes.")} />);
     expect(view.scrollTop).toBe(790);
+
+    // The other order: the reader scrolls up, and new words arrive before the page is told.
+    scrollTo(end());
+    view.scrollTop = end() - 120;
+    height = 1200;
+    rerender(<Transcript plan={plan(saved)} live lines={said("Shall we start? Yes, let's.")} />);
+    expect(view.scrollTop).toBe(740);
+    fireEvent.scroll(view);
+    height = 1240;
+    rerender(<Transcript plan={plan(saved)} live lines={said("Shall we start? Yes, let's go.")} />);
+    expect(view.scrollTop).toBe(740);
+
+    // A line that got shorter pulled the view up, and the page has not been told that either.
+    scrollTo(end());
+    height = 1180;
+    view.scrollTop = end();
+    rerender(<Transcript plan={plan(saved)} live lines={said("Shall we start? Yes.")} />);
+    expect(view.scrollTop).toBe(height);
+  });
+
+  it("follows a view that is put on the page after the reader scrolled an earlier one", () => {
+    const said = (text: string) => [line("Them", "00:09", text, true)];
+    const sized = (view: HTMLElement, height: () => number) => {
+      Object.defineProperty(view, "scrollHeight", { configurable: true, get: height });
+      Object.defineProperty(view, "clientHeight", { configurable: true, get: () => 300 });
+    };
+    const { rerender } = render(<Transcript plan={plan("")} live lines={said("Shall")} />);
+    const first = document.querySelector<HTMLElement>(".transcript-scroll")!;
+    sized(first, () => 1000);
+    first.scrollTop = 700;
+    fireEvent.scroll(first);
+
+    // Nothing to show takes the view off the page. The next one starts at its top, unscrolled.
+    rerender(<Transcript plan={plan("")} live lines={[]} />);
+    expect(screen.getByText("Listening…")).toBeInTheDocument();
+    const grow = vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockReturnValue(2000);
+    const tall = vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(300);
+    rerender(<Transcript plan={plan("")} live lines={said("Shall we")} />);
+    const second = document.querySelector<HTMLElement>(".transcript-scroll")!;
+    expect(second).not.toBe(first);
+    expect(second.scrollTop).toBe(2000);
+    grow.mockRestore();
+    tall.mockRestore();
   });
 
   it("keeps the same lines while only the clock moves", async () => {
