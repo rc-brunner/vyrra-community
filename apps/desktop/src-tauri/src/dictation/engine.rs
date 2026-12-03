@@ -24,12 +24,15 @@ static LEAVING: AtomicBool = AtomicBool::new(false);
 /// How long a decode that was told to stop gets to reach its next step.
 const LAST_STEP: Duration = Duration::from_secs(2);
 
-/// Waits its turn to run whisper.cpp. Nothing new starts once the process is leaving.
+/// Waits its turn to run whisper.cpp. Nothing new starts once the process is leaving: whoever
+/// asks then, or was already waiting here when the exit began, gives the turn back unused.
 fn whisper() -> MutexGuard<'static, ()> {
+    let turn = WHISPER.lock().unwrap_or_else(|e| e.into_inner());
     if LEAVING.load(Ordering::Acquire) {
+        drop(turn);
         wait_out();
     }
-    WHISPER.lock().unwrap_or_else(|e| e.into_inner())
+    turn
 }
 
 /// Where work that the exit cut off waits for the process to end.
@@ -318,4 +321,46 @@ pub fn transcribe_heard(
         .find(|s| spoken_phrase(&s.phrase) == phrase)
         .map_or_else(|| text.to_owned(), |s| s.text.clone());
     Ok((text, language))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::{Command, Stdio, exit};
+
+    /// Whisper is busy when the process starts to leave, and more work waits behind it. That
+    /// work must never get its turn, because whisper.cpp is torn down from then on. Leaving is
+    /// for good, so this happens in a process of its own.
+    #[test]
+    fn work_waiting_for_its_turn_never_starts_once_the_process_leaves() {
+        const CHILD: &str = "VYRRA_TEST_LEAVES_BUSY";
+        const LEFT: i32 = 42;
+        const STARTED: i32 = 43;
+        if std::env::var_os(CHILD).is_some() {
+            let busy = whisper();
+            std::thread::spawn(|| {
+                let _turn = whisper();
+                exit(STARTED);
+            });
+            // Long enough for that thread to be waiting for its turn.
+            std::thread::sleep(Duration::from_millis(300));
+            let leaving = std::thread::spawn(|| retire(Instant::now()));
+            while !LEAVING.load(Ordering::Acquire) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            drop(busy);
+            leaving.join().unwrap();
+            // The turn has been offered to whoever waited, with time to take it.
+            std::thread::sleep(Duration::from_millis(300));
+            exit(LEFT);
+        }
+        let this = "dictation::engine::tests::work_waiting_for_its_turn_never_starts_once_the_process_leaves";
+        let ended = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", this])
+            .env(CHILD, "1")
+            .stdout(Stdio::null())
+            .status()
+            .unwrap();
+        assert_eq!(ended.code(), Some(LEFT), "{ended}");
+    }
 }
