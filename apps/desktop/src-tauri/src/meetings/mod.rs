@@ -474,7 +474,10 @@ impl Meetings {
             }
             *state.live.lock().unwrap_or_else(|p| p.into_inner()) = None;
             *state.active.lock().unwrap_or_else(|p| p.into_inner()) = None;
-            let _ = state.notes(&app, &plan.key, false);
+            // An app that is quitting has no time to write notes. They can be asked for later.
+            if !state.quit.load(Ordering::Acquire) {
+                let _ = state.notes(&app, &plan.key, false);
+            }
         });
     }
 }

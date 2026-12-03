@@ -26,7 +26,7 @@ describe("turning on system audio", () => {
     await user.click(screen.getByRole("button", { name: "Turn on system audio" }));
 
     expect(await screen.findByRole("status")).toHaveTextContent(
-      "In System Settings, turn on Vyrra Desktop, then choose Quit & Reopen. Not listed? Add it with +.",
+      "In System Settings, turn on Vyrra Desktop, then choose Quit & Reopen. Not listed? Add it with +. Audio only, never the screen.",
     );
     expect(screen.queryByText(/These notes end when Vyrra restarts/)).not.toBeInTheDocument();
     // The request is not repeated from here, because it clears Vyrra's entry before asking.

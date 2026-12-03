@@ -1,7 +1,8 @@
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::Path;
-use std::time::Duration;
+use std::sync::{Mutex, MutexGuard, TryLockError};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -12,6 +13,42 @@ use super::catalog::{SpeechModel, Stage};
 const DAMAGED: &str =
     "The speech model failed its integrity check. Download it again or import the matching file.";
 pub type Result<T> = std::result::Result<T, &'static str>;
+
+/// Held by everything that runs whisper.cpp: loading a model, and every decode. Whisper frees its
+/// GPU device as the process exits, and work still using it then would crash the app on its way
+/// out. [`retire`] takes this for good first.
+static WHISPER: Mutex<()> = Mutex::new(());
+
+fn whisper() -> MutexGuard<'static, ()> {
+    WHISPER.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Call first thing, before another thread exists or a model loads.
+///
+/// On macOS 15 and later whisper.cpp wires its GPU memory with Metal residency sets, and frees
+/// its Metal device from a static destructor that asserts every set is gone. A model stays
+/// loaded for as long as the app runs, so that assertion would abort the app each time it
+/// quits. Without the sets the memory is paged like any other, as it is on macOS 14.
+pub fn prepare() {
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    // SAFETY: nothing else is running yet that could read or write the environment.
+    unsafe {
+        std::env::set_var("GGML_METAL_NO_RESIDENCY", "1");
+    }
+}
+
+/// Keeps whisper.cpp unused from here on, for when the process is about to end. Waits until
+/// `deadline` for work in progress, then gives up rather than hold up quitting.
+pub fn retire(deadline: Instant) {
+    loop {
+        match WHISPER.try_lock() {
+            Ok(held) => return std::mem::forget(held),
+            Err(TryLockError::Poisoned(held)) => return std::mem::forget(held.into_inner()),
+            Err(TryLockError::WouldBlock) if Instant::now() >= deadline => return,
+            Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(20)),
+        }
+    }
+}
 
 pub fn load_model(
     model: &SpeechModel,
@@ -51,6 +88,7 @@ pub fn load_model(
     let mut options = WhisperContextParameters::default();
     // Metal is compiled in on Apple Silicon only. Whisper falls back to the CPU if it can't start.
     options.use_gpu(cfg!(all(target_os = "macos", target_arch = "aarch64")));
+    let _whisper = whisper();
     WhisperContext::new_from_buffer_with_params(&bytes, options)
         .map_err(|_| "The local speech engine could not load this model. Try a smaller model.")
 }
@@ -197,6 +235,7 @@ pub fn transcribe_heard(
     if !options.vocabulary.is_empty() {
         params.set_initial_prompt(&options.vocabulary.join(", "));
     }
+    let _whisper = whisper();
     let mut state = model
         .create_state()
         .map_err(|_| "The device could not allocate memory for transcription.")?;

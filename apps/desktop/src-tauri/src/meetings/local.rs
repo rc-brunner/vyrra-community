@@ -6,7 +6,7 @@ use crate::dictation::{Dictation, audio::Microphone, catalog::MeetingDecoder};
 use std::{
     sync::{
         Arc,
-        atomic::{AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         mpsc,
     },
     time::{Duration, Instant},
@@ -172,24 +172,33 @@ struct Chunk {
 
 /// Work for the decoder, in the order it was cut.
 enum Job {
-    /// A finished chunk. Its words are saved.
-    Final(Chunk),
+    /// A finished chunk. Its words are saved. A chunk that ends mid-speech brings what its
+    /// speaker has said since, as `Preview` would. Those words are on screen already, as the end
+    /// of its provisional line, and decoding them with it keeps them there.
+    Final(Chunk, Option<Chunk>),
     /// Everything a speaker has said since their last finished chunk. Its words are shown until
     /// that audio is saved.
     Preview(Chunk),
     /// A speaker's provisional line covered audio that turned out to hold no speech.
     Clear(Who),
 }
+impl Job {
+    /// Whether this asks the decoder for a provisional line.
+    fn looks(&self) -> bool {
+        matches!(self, Job::Preview(_) | Job::Final(_, Some(_)))
+    }
+}
 
 /// New audio a track gathers before its provisional line is decoded again.
 const PREVIEW_STEP: usize = RATE * 4 / 5;
 /// The shortest time between two provisional decodes.
 const PREVIEW_EVERY: Duration = Duration::from_millis(700);
-/// Audio a provisional line needs while nobody's language is known yet. Whisper guesses the
-/// language badly from less.
+/// How long a provisional line waits for more to go on while nobody's language is known yet.
+/// Whisper guesses the language badly from less.
 const PREVIEW_UNSURE: usize = RATE * 2;
-/// Audio a chunk needs before the language Whisper heard in it is used for provisional lines.
-const SURE: usize = RATE * 3;
+/// Speech a chunk needs before the language Whisper heard in it is used for provisional lines.
+/// A chunk is seconds long whatever was said, and a single word in it tells Whisper little.
+const SURE: usize = RATE * 2;
 /// Saved lines the live view is sent along with the provisional ones. It reloads the saved
 /// transcript on its own clock, and these cover the moment in between.
 const RECENT: usize = 3;
@@ -242,11 +251,12 @@ impl Track {
         self.previewed = 0;
         let shown = std::mem::take(&mut self.shown);
         if transcript::has_speech(&pcm) {
-            Some(Job::Final(Chunk {
+            let chunk = Chunk {
                 who: self.who,
                 start,
                 pcm,
-            }))
+            };
+            Some(Job::Final(chunk, None))
         } else {
             shown.then_some(Job::Clear(self.who))
         }
@@ -257,8 +267,11 @@ impl Track {
     }
     /// Everything said since the last chunk, once enough new sound has come in to be worth
     /// decoding again. The next chunk starts at the same moment and replaces what this shows.
-    fn preview(&mut self) -> Option<Chunk> {
-        if self.pcm.len() < self.previewed + PREVIEW_STEP {
+    /// While the language is not `sure` the first look waits for more audio, and leaves the
+    /// track as it was until then, so words too few to tell the language still get their look.
+    fn preview(&mut self, sure: bool) -> Option<Chunk> {
+        let enough = if sure { 0 } else { PREVIEW_UNSURE };
+        if self.pcm.len() < (self.previewed + PREVIEW_STEP).max(enough) {
             return None;
         }
         let fresh = transcript::has_sound(&self.pcm[self.previewed..]);
@@ -273,6 +286,24 @@ impl Track {
             pcm: self.pcm.clone(),
         })
     }
+    /// Gives a chunk that was just cut a look at what its speaker has said since.
+    fn follow(&mut self, job: Job, sure: bool) -> Job {
+        match job {
+            Job::Final(chunk, None) => Job::Final(chunk, self.preview(sure)),
+            job => job,
+        }
+    }
+}
+
+/// What the decoder can take on besides the chunks it must save.
+#[derive(Clone, Copy)]
+struct Room {
+    /// It is idle and its last provisional line is a while back, so one more may be asked for.
+    look: bool,
+    /// It is not behind, so a chunk may bring a look at what follows it.
+    follow: bool,
+    /// It knows what language to expect.
+    sure: bool,
 }
 
 /// Both speakers' audio.
@@ -288,22 +319,32 @@ impl Tracks {
         }
     }
     /// What goes to the decoder after a tick's audio: each finished chunk, or else one
-    /// provisional look when `look` allows it. `gone` names the sources that have stopped, me
-    /// then them. They can't finish their sentence, so what they left is decoded as it is.
+    /// provisional look when there is `room` for it. `gone` names the sources that have stopped,
+    /// me then them. They can't finish their sentence, so what they left is decoded as it is.
     ///
     /// The call always goes first. A microphone often overhears the call from the speakers, and
     /// its words can only be told from that echo once the call's own words are known. So its
     /// provisional line waits until the call has nothing new.
-    fn cut(&mut self, gone: [bool; 2], look: bool) -> Vec<Job> {
+    fn cut(&mut self, gone: [bool; 2], room: Room) -> Vec<Job> {
         let mut jobs: Vec<Job> = Vec::new();
-        jobs.extend(self.them.take(gone[1]));
-        jobs.extend(self.me.take(gone[0]));
-        if !jobs.is_empty() || !look {
+        if let Some(mut job) = self.them.take(gone[1]) {
+            if room.follow {
+                job = self.them.follow(job, room.sure);
+            }
+            jobs.push(job);
+        }
+        if let Some(mut job) = self.me.take(gone[0]) {
+            if room.follow && self.them.quiet() {
+                job = self.me.follow(job, room.sure);
+            }
+            jobs.push(job);
+        }
+        if !jobs.is_empty() || !room.look {
             return jobs;
         }
-        let chunk = match self.them.preview() {
+        let chunk = match self.them.preview(room.sure) {
             Some(chunk) => Some(chunk),
-            None if self.them.quiet() => self.me.preview(),
+            None if self.them.quiet() => self.me.preview(room.sure),
             None => None,
         };
         jobs.extend(chunk.map(Job::Preview));
@@ -311,7 +352,12 @@ impl Tracks {
     }
     /// Everything not yet decoded, for a pause or the end of the notes.
     fn flush(&mut self) -> Vec<Job> {
-        self.cut([true, true], false)
+        let none = Room {
+            look: false,
+            follow: false,
+            sure: true,
+        };
+        self.cut([true, true], none)
     }
 }
 
@@ -323,6 +369,8 @@ struct Pace {
     waiting: AtomicUsize,
     /// How long the last decode took, in milliseconds.
     took_ms: AtomicU64,
+    /// Whether the decoder knows what language to expect.
+    sure: AtomicBool,
 }
 impl Pace {
     /// Time to leave between provisional decodes. A slow model or machine waits three decodes'
@@ -330,6 +378,16 @@ impl Pace {
     fn gap(&self) -> Duration {
         let took = self.took_ms.load(Ordering::Acquire);
         Duration::from_millis(took.saturating_mul(3)).max(PREVIEW_EVERY)
+    }
+    /// What the decoder can take on, `since` a provisional line was last asked for.
+    fn room(&self, since: Duration) -> Room {
+        let waiting = self.waiting.load(Ordering::Acquire);
+        Room {
+            look: waiting == 0 && since >= self.gap(),
+            // The one job may be a look that is nearly done.
+            follow: waiting <= 1,
+            sure: self.sure.load(Ordering::Acquire),
+        }
     }
 }
 
@@ -353,6 +411,10 @@ impl Board {
     /// The language to expect from a speaker: their own last one, or else the other side's.
     fn language(&self, who: Who) -> Option<&'static str> {
         self.heard[slot(who)].or(self.heard[1 - slot(who)])
+    }
+    /// Whether it is known what language to expect: the user chose one, or a speaker was heard.
+    fn sure(&self, decoder: &MeetingDecoder) -> bool {
+        !decoder.detects_language() || self.heard.iter().any(Option::is_some)
     }
     /// A finished chunk ends its speaker's provisional line, whether or not it held words.
     fn settle(&mut self, who: Who, line: Option<Line>) {
@@ -433,33 +495,40 @@ fn line(chunk: &Chunk, text: String) -> Line {
     }
 }
 
+/// Whether a chunk held enough speech for Whisper to have told its language.
+fn tells_language(pcm: &[f32]) -> bool {
+    transcript::voiced(pcm) >= SURE
+}
+
 impl Board {
+    /// A speaker's words so far, in the language expected of them. A look that fails is not
+    /// worth a warning. The chunk that follows says why.
+    fn look(&self, chunk: &Chunk, decoder: &MeetingDecoder, pace: &Pace) -> Option<Line> {
+        let hint = self.language(chunk.who);
+        let (text, _) = hear(decoder, pace, chunk, hint, transcript::clean_partial).ok()??;
+        Some(line(chunk, text))
+    }
     /// Does one job. `Ok(true)` when a line was saved, so the transcript has changed.
     fn apply(&mut self, job: Job, decoder: &MeetingDecoder, pace: &Pace) -> Result<bool> {
         match job {
-            Job::Final(chunk) => {
+            Job::Final(chunk, rest) => {
                 let heard = hear(decoder, pace, &chunk, None, transcript::clean);
-                let Ok(Some((text, language))) = heard else {
-                    self.settle(chunk.who, None);
-                    return heard.map(|_| false);
-                };
-                if chunk.pcm.len() >= SURE && language.is_some() {
-                    self.heard[slot(chunk.who)] = language;
-                }
-                self.settle(chunk.who, Some(line(&chunk, text)));
-                Ok(true)
+                let failed = heard.as_ref().err().copied();
+                let saved = heard.ok().flatten().map(|(text, language)| {
+                    if language.is_some() && tells_language(&chunk.pcm) {
+                        self.heard[slot(chunk.who)] = language;
+                    }
+                    line(&chunk, text)
+                });
+                // Decoded before the chunk's line is saved, so the two reach the page together.
+                let rest = rest.and_then(|rest| self.look(&rest, decoder, pace));
+                let changed = saved.is_some();
+                self.settle(chunk.who, saved);
+                self.soft[slot(chunk.who)] = rest;
+                failed.map_or(Ok(changed), Err)
             }
             Job::Preview(chunk) => {
-                let hint = self.language(chunk.who);
-                let unsure = hint.is_none() && decoder.detects_language();
-                if !unsure || chunk.pcm.len() >= PREVIEW_UNSURE {
-                    // A look that fails is not worth a warning. The chunk that follows says why.
-                    let text = hear(decoder, pace, &chunk, hint, transcript::clean_partial)
-                        .ok()
-                        .flatten()
-                        .map(|(text, _)| text);
-                    self.soft[slot(chunk.who)] = text.map(|text| line(&chunk, text));
-                }
+                self.soft[slot(chunk.who)] = self.look(&chunk, decoder, pace);
                 Ok(false)
             }
             Job::Clear(who) => {
@@ -481,7 +550,7 @@ fn decode(
 ) {
     let mut board = Board::default();
     for job in jobs {
-        if matches!(job, Job::Final(_)) {
+        if matches!(job, Job::Final(..)) {
             state.update_live(|l| l.backlog = l.backlog.saturating_sub(1));
         }
         match board.apply(job, &decoder, &pace) {
@@ -497,6 +566,7 @@ fn decode(
         }
         let lines = board.live();
         state.update_live(|l| l.lines = lines);
+        pace.sure.store(board.sure(&decoder), Ordering::Release);
         pace.waiting.fetch_sub(1, Ordering::AcqRel);
     }
 }
@@ -560,6 +630,8 @@ pub fn run(app: &AppHandle, state: &Meetings, plan: &Plan) -> Result<()> {
         l.mic_only = mic_only;
     });
     let pace = Arc::new(Pace::default());
+    pace.sure
+        .store(Board::default().sure(&decoder), Ordering::Release);
     let (send, jobs) = mpsc::channel();
     let worker = {
         let (state, key, pace) = (state.clone(), key.to_owned(), pace.clone());
@@ -567,7 +639,7 @@ pub fn run(app: &AppHandle, state: &Meetings, plan: &Plan) -> Result<()> {
     };
     let queue = |job: Job| {
         pace.waiting.fetch_add(1, Ordering::AcqRel);
-        if matches!(job, Job::Final(_)) {
+        if matches!(job, Job::Final(..)) {
             state.update_live(|l| l.backlog += 1);
         }
         let _ = send.send(job);
@@ -661,9 +733,9 @@ pub fn run(app: &AppHandle, state: &Meetings, plan: &Plan) -> Result<()> {
             tracks.them.push(&theirs, recorded);
         }
         // One provisional line at a time, and only while the decoder has nothing to save.
-        let look = pace.waiting.load(Ordering::Acquire) == 0 && previewed.elapsed() >= pace.gap();
-        for job in tracks.cut([mic.is_none(), remote.is_none()], look) {
-            if matches!(job, Job::Preview(_)) {
+        let room = pace.room(previewed.elapsed());
+        for job in tracks.cut([mic.is_none(), remote.is_none()], room) {
+            if job.looks() {
                 previewed = Instant::now();
             }
             queue(job);
@@ -682,9 +754,10 @@ pub fn run(app: &AppHandle, state: &Meetings, plan: &Plan) -> Result<()> {
             });
         }
     }
-    drop((mic, remote));
+    // The last words go to the decoder before the sources close, which can take a moment.
     tracks.flush().into_iter().for_each(&queue);
     drop(send);
+    drop((mic, remote));
     let ms = recorded.as_millis() as u64;
     let _ = state.change(key, |p| {
         p.phase = "processing".into();
@@ -727,6 +800,10 @@ mod tests {
     fn silence(seconds: f32) -> Vec<f32> {
         vec![0.0; (seconds * RATE as f32) as usize]
     }
+    /// Words with the short gaps of speech between them. A steady tone that long reads as a hum.
+    fn talk(seconds: usize) -> Vec<f32> {
+        [tone(0.4), silence(0.1)].concat().repeat(seconds * 2)
+    }
     fn at(who: Who, second: usize, text: &str) -> Line {
         Line {
             who,
@@ -735,6 +812,18 @@ mod tests {
             text: text.into(),
         }
     }
+    /// The decoder is idle, keeping up, and knows the language.
+    const FREE: Room = Room {
+        look: true,
+        follow: true,
+        sure: true,
+    };
+    /// It is behind on the chunks it must save.
+    const BUSY: Room = Room {
+        look: false,
+        follow: false,
+        sure: true,
+    };
     fn shown(board: &Board) -> Vec<(&'static str, String, String, bool)> {
         board
             .live()
@@ -746,18 +835,24 @@ mod tests {
     fn a_provisional_line_waits_for_new_speech() {
         let mut track = Track::new(Who::Me);
         track.pcm = [silence(0.2), tone(0.3)].concat();
-        assert!(track.preview().is_none(), "too little audio to look at");
+        assert!(track.preview(true).is_none(), "too little audio to look at");
         track.pcm.extend(tone(0.5));
-        let chunk = track.preview().expect("a second with speech in it");
+        let chunk = track.preview(true).expect("a second with speech in it");
         assert_eq!(
             (chunk.who, chunk.start, chunk.pcm.len()),
             (Who::Me, 0, RATE)
         );
-        assert!(track.preview().is_none(), "nothing new since the last look");
+        assert!(
+            track.preview(true).is_none(),
+            "nothing new since the last look"
+        );
         track.pcm.extend(silence(3.0));
-        assert!(track.preview().is_none(), "silence adds nothing to look at");
+        assert!(
+            track.preview(true).is_none(),
+            "silence adds nothing to look at"
+        );
         track.pcm.extend(tone(1.0));
-        let chunk = track.preview().expect("more speech");
+        let chunk = track.preview(true).expect("more speech");
         assert_eq!(
             (chunk.start, chunk.pcm.len()),
             (0, RATE * 5),
@@ -765,15 +860,106 @@ mod tests {
         );
         track.pcm = silence(2.0);
         track.previewed = 0;
-        assert!(track.preview().is_none(), "a quiet room is never decoded");
+        assert!(
+            track.preview(true).is_none(),
+            "a quiet room is never decoded"
+        );
+    }
+    #[test]
+    fn the_first_words_wait_for_enough_audio_to_tell_their_language() {
+        let unsure = Room {
+            sure: false,
+            ..FREE
+        };
+        let mut tracks = Tracks::new();
+        tracks.them.pcm = [silence(0.2), tone(0.8)].concat();
+        tracks.me.pcm = silence(1.0);
+        assert!(tracks.cut([false, false], unsure).is_empty());
+        assert_eq!(
+            (tracks.them.previewed, tracks.them.shown),
+            (0, false),
+            "the wait uses nothing up"
+        );
+        // A greeting followed by silence is as much as there will be. It is looked at as it is.
+        tracks.them.pcm.extend(silence(1.0));
+        tracks.me.pcm.extend(silence(1.0));
+        let jobs = tracks.cut([false, false], unsure);
+        assert!(
+            matches!(&jobs[..], [Job::Preview(chunk)] if chunk.who == Who::Them && chunk.pcm.len() == RATE * 2)
+        );
+        // The microphone waits behind a call that is waiting, as behind one that is mid-word.
+        let mut tracks = Tracks::new();
+        tracks.me.pcm = [silence(0.2), tone(2.0)].concat();
+        tracks.them.pcm = [silence(0.4), tone(0.8)].concat();
+        assert!(tracks.cut([false, false], unsure).is_empty());
+        assert_eq!((tracks.me.previewed, tracks.me.shown), (0, false));
+        // Once a language is known a second of speech is enough again.
+        let jobs = tracks.cut([false, false], FREE);
+        assert!(matches!(&jobs[..], [Job::Preview(chunk)] if chunk.who == Who::Them));
+    }
+    #[test]
+    fn a_chunk_cut_mid_speech_brings_a_look_at_what_follows() {
+        // Eight seconds, a pause that ends the chunk, and two more seconds already on screen.
+        let said = [talk(8), silence(0.6), talk(2)].concat();
+        let mut tracks = Tracks::new();
+        tracks.them.pcm = said.clone();
+        let jobs = tracks.cut([false, false], FREE);
+        let [Job::Final(chunk, Some(rest))] = &jobs[..] else {
+            panic!("one chunk with a look at the rest");
+        };
+        assert!(chunk.pcm.len() > RATE * 79 / 10 && chunk.pcm.len() < RATE * 86 / 10);
+        assert_eq!(
+            (rest.who, rest.start, chunk.pcm.len() + rest.pcm.len()),
+            (Who::Them, chunk.pcm.len(), said.len()),
+            "the rest starts where the chunk ends"
+        );
+        assert!(jobs[0].looks(), "it counts as the look of this moment");
+        assert_eq!(
+            (tracks.them.previewed, tracks.them.shown),
+            (rest.pcm.len(), true)
+        );
+        // A decoder that is behind is given the chunk alone.
+        let mut tracks = Tracks::new();
+        tracks.them.pcm = said.clone();
+        let jobs = tracks.cut([false, false], BUSY);
+        assert!(matches!(&jobs[..], [Job::Final(_, None)]));
+        assert!(!jobs[0].looks());
+        // A chunk that ends at a pause leaves nothing worth a look.
+        let mut tracks = Tracks::new();
+        tracks.them.pcm = [talk(8), silence(0.6)].concat();
+        assert!(matches!(
+            &tracks.cut([false, false], FREE)[..],
+            [Job::Final(_, None)]
+        ));
+        // The microphone's rest waits while the call has something new, as its looks do.
+        let mut tracks = Tracks::new();
+        tracks.me.pcm = said;
+        tracks.them.pcm = [silence(10.0), tone(0.6)].concat();
+        let jobs = tracks.cut([false, false], FREE);
+        assert!(matches!(&jobs[..], [Job::Final(chunk, None)] if chunk.who == Who::Me));
+    }
+    #[test]
+    fn a_word_or_two_does_not_set_a_speakers_language() {
+        // A chunk is at least six seconds long, however little was said in it.
+        let reply = [silence(3.0), tone(0.5), silence(4.0)].concat();
+        assert!(reply.len() >= SURE * 3 && !tells_language(&reply));
+        let sentence = [
+            silence(1.0),
+            tone(1.4),
+            silence(0.3),
+            tone(1.2),
+            silence(3.0),
+        ]
+        .concat();
+        assert!(tells_language(&sentence));
     }
     #[test]
     fn a_cut_starts_the_next_provisional_line_and_takes_back_one_that_was_noise() {
         let mut track = Track::new(Who::Them);
         track.pcm = [silence(0.2), tone(0.8)].concat();
-        assert!(track.preview().is_some());
+        assert!(track.preview(true).is_some());
         // The chunk that covers a provisional line is saved in its place, from the same start.
-        assert!(matches!(track.take(true), Some(Job::Final(chunk)) if chunk.start == 0));
+        assert!(matches!(track.take(true), Some(Job::Final(chunk, None)) if chunk.start == 0));
         assert_eq!(
             (track.start, track.previewed, track.shown),
             (RATE, 0, false)
@@ -783,7 +969,7 @@ mod tests {
         assert!(track.take(true).is_none());
         // A steady hum can drown what first looked like speech. Its line is taken back.
         track.pcm = [silence(0.2), tone(0.6)].concat();
-        assert!(track.preview().is_some());
+        assert!(track.preview(true).is_some());
         track.pcm.extend(tone(10.0));
         assert!(matches!(track.take(true), Some(Job::Clear(Who::Them))));
         assert!(track.take(true).is_none(), "nothing is left to cut");
@@ -800,28 +986,30 @@ mod tests {
         tracks.me.pcm = said.clone();
         tracks.them.pcm = said;
         assert!(
-            tracks.cut([false, false], false).is_empty(),
+            tracks.cut([false, false], BUSY).is_empty(),
             "the decoder is busy"
         );
-        assert_eq!(who(&tracks.cut([false, false], true)), Some(Who::Them));
+        assert_eq!(who(&tracks.cut([false, false], FREE)), Some(Who::Them));
         // The call has nothing new, so the microphone can be told from it.
-        assert_eq!(who(&tracks.cut([false, false], true)), Some(Who::Me));
-        assert_eq!(who(&tracks.cut([false, false], true)), None);
+        assert_eq!(who(&tracks.cut([false, false], FREE)), Some(Who::Me));
+        assert_eq!(who(&tracks.cut([false, false], FREE)), None);
         // While the call is mid-word the microphone waits, even with more to show.
         tracks.me.pcm.extend([silence(0.2), tone(0.8)].concat());
         tracks.them.pcm.extend(tone(0.4));
-        assert_eq!(who(&tracks.cut([false, false], true)), None);
+        assert_eq!(who(&tracks.cut([false, false], FREE)), None);
         tracks.them.pcm.extend(tone(0.4));
-        assert_eq!(who(&tracks.cut([false, false], true)), Some(Who::Them));
+        assert_eq!(who(&tracks.cut([false, false], FREE)), Some(Who::Them));
         // A finished chunk leaves no room for a look, and the call's goes to the decoder first.
         let jobs = tracks.flush();
-        assert!(matches!(&jobs[..], [Job::Final(first), Job::Final(second)]
-                if first.who == Who::Them && second.who == Who::Me));
+        assert!(
+            matches!(&jobs[..], [Job::Final(first, None), Job::Final(second, None)]
+                if first.who == Who::Them && second.who == Who::Me)
+        );
         // A source that has stopped is decoded as it stands.
         tracks.me.pcm = [silence(0.2), tone(0.8)].concat();
-        assert!(tracks.cut([false, false], false).is_empty());
+        assert!(tracks.cut([false, false], BUSY).is_empty());
         assert!(
-            matches!(&tracks.cut([true, false], false)[..], [Job::Final(chunk)] if chunk.who == Who::Me)
+            matches!(&tracks.cut([true, false], BUSY)[..], [Job::Final(chunk, None)] if chunk.who == Who::Me)
         );
     }
     #[test]
@@ -961,6 +1149,18 @@ mod tests {
         assert_eq!(pace.gap(), PREVIEW_EVERY);
         pace.took_ms.store(900, Ordering::Release);
         assert_eq!(pace.gap(), Duration::from_millis(2700));
+        let room = |since: u64| {
+            let room = pace.room(Duration::from_millis(since));
+            (room.look, room.follow, room.sure)
+        };
+        assert_eq!(room(2600), (false, true, false));
+        assert_eq!(room(2700), (true, true, false));
+        // A job in hand rules out another look. Two mean it is behind.
+        pace.sure.store(true, Ordering::Release);
+        pace.waiting.store(1, Ordering::Release);
+        assert_eq!(room(9000), (false, true, true));
+        pace.waiting.store(2, Ordering::Release);
+        assert_eq!(room(9000), (false, false, true));
     }
     /// Replays a recording as a call that the microphone overhears from the speakers, and prints
     /// what the live view shows as it goes. Run with `--ignored --nocapture`. `VYRRA_TEST_MODEL`
@@ -981,13 +1181,14 @@ mod tests {
         let mut run = |jobs: Vec<Job>, at: Duration, board: &mut Board| {
             for job in jobs {
                 let kind = match &job {
-                    Job::Final(_) => "saved",
+                    Job::Final(_, None) => "saved",
+                    Job::Final(_, Some(_)) => "both",
                     Job::Preview(_) => "look",
                     Job::Clear(_) => "clear",
                 };
                 let saved = board.apply(job, &decoder, &pace).unwrap();
                 let took = pace.took_ms.load(Ordering::Acquire);
-                looks += usize::from(kind == "look");
+                looks += usize::from(kind != "saved" && kind != "clear");
                 slowest = slowest.max(took);
                 let view = board.live();
                 echoes += usize::from(view.iter().any(|l| l.who == "Me"));
@@ -1019,8 +1220,13 @@ mod tests {
             tracks.them.push(heard, at);
             let overheard: Vec<f32> = heard.iter().map(|s| s * 0.3).collect();
             tracks.me.push(&overheard, at);
-            let jobs = tracks.cut([false, false], at - looked >= pace.gap());
-            if jobs.iter().any(|job| matches!(job, Job::Preview(_))) {
+            let room = Room {
+                look: at - looked >= pace.gap(),
+                follow: true,
+                sure: board.sure(&decoder),
+            };
+            let jobs = tracks.cut([false, false], room);
+            if jobs.iter().any(Job::looks) {
                 looked = at;
             }
             run(jobs, at, &mut board);

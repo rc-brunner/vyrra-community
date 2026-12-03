@@ -1,8 +1,8 @@
-import { act, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, renderHook, screen } from "@testing-library/react";
 import { invoke } from "@tauri-apps/api/core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { AudioAccess, LiveLine, MeetingPlan } from "../lib/meetings";
+import { useLiveLines, type AudioAccess, type LiveLine, type MeetingPlan } from "../lib/meetings";
 import { Transcript, Warning } from "./MeetingNote";
 
 vi.mock("@tauri-apps/api/core", () => ({
@@ -126,5 +126,68 @@ describe("the live transcript", () => {
 
     rerender(<Transcript plan={plan("", "ended")} live={false} lines={[]} />);
     expect(screen.getByText("No speech captured.")).toBeInTheDocument();
+  });
+
+  it("follows new words until the reader scrolls up, and again once they are back at the end", () => {
+    const saved = "[00:01] Me: Hello there.";
+    const said = (text: string) => [line("Them", "00:09", text, true)];
+    const { rerender } = render(<Transcript plan={plan(saved)} live lines={said("Shall")} />);
+    const view = document.querySelector<HTMLElement>(".transcript-scroll")!;
+    // jsdom lays nothing out. The view is 300 tall over `height` of text.
+    let height = 1000;
+    Object.defineProperty(view, "scrollHeight", { configurable: true, get: () => height });
+    Object.defineProperty(view, "clientHeight", { configurable: true, get: () => 300 });
+    const end = () => height - 300;
+    const scrollTo = (y: number) => {
+      view.scrollTop = y;
+      fireEvent.scroll(view);
+    };
+    scrollTo(end());
+
+    // The reader scrolls up a little to read a line again. New words leave the view where it is.
+    scrollTo(end() - 20);
+    height = 1040;
+    rerender(<Transcript plan={plan(saved)} live lines={said("Shall we")} />);
+    expect(view.scrollTop).toBe(680);
+
+    // Back at the end, they are followed again.
+    scrollTo(end());
+    height = 1100;
+    rerender(<Transcript plan={plan(saved)} live lines={said("Shall we start")} />);
+    expect(view.scrollTop).toBe(height);
+
+    // A line that gets shorter pulls the view up with it. That is not the reader scrolling.
+    scrollTo(end());
+    height = 1060;
+    scrollTo(end());
+    height = 1120;
+    rerender(<Transcript plan={plan(saved)} live lines={said("Shall we start?")} />);
+    expect(view.scrollTop).toBe(height);
+  });
+
+  it("keeps the same lines while only the clock moves", async () => {
+    vi.useFakeTimers();
+    let elapsedMs = 0;
+    let text = "Shall we";
+    mockedInvoke.mockImplementation(async (command) =>
+      command === "meeting_active"
+        ? { key: "k", title: "", phase: "taking_notes", elapsedMs: (elapsedMs += 300), lines: [line("Them", "00:09", text, true)] }
+        : undefined,
+    );
+    const { result, unmount } = renderHook(() => useLiveLines("k"));
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    const first = result.current;
+    expect(first.map((l) => l.text)).toEqual(["Shall we"]);
+
+    // Every read brings a new copy. The transcript is only drawn again for new words.
+    await act(() => vi.advanceTimersByTimeAsync(300));
+    expect(elapsedMs).toBeGreaterThan(300);
+    expect(result.current).toBe(first);
+
+    text = "Shall we start";
+    await act(() => vi.advanceTimersByTimeAsync(300));
+    expect(result.current.map((l) => l.text)).toEqual(["Shall we start"]);
+    unmount();
+    vi.useRealTimers();
   });
 });

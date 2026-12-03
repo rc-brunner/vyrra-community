@@ -320,6 +320,28 @@ pub fn model_source(source: Source, state: State<'_, Dictation>) -> Result<()> {
 mod tests {
     use super::*;
     use std::collections::HashSet;
+    /// The app keeps its model loaded until the process ends, and whisper.cpp tears its GPU
+    /// device down as it goes. Starts a process that leaves that way and reads how it ended.
+    /// Run with `--ignored`.
+    #[test]
+    #[ignore = "requires VYRRA_TEST_MODELS_DIR"]
+    fn a_process_exits_cleanly_with_a_model_loaded() {
+        const CHILD: &str = "VYRRA_TEST_LEAVES";
+        if std::env::var_os(CHILD).is_some() {
+            engine::prepare();
+            let folder = std::env::var("VYRRA_TEST_MODELS_DIR").unwrap();
+            let decoder = MeetingDecoder::open(DEFAULT_ID, Path::new(&folder)).unwrap();
+            std::mem::forget(decoder);
+            std::process::exit(0);
+        }
+        let this = "dictation::catalog::tests::a_process_exits_cleanly_with_a_model_loaded";
+        let ended = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", this])
+            .env(CHILD, "1")
+            .status()
+            .unwrap();
+        assert!(ended.success(), "{ended}");
+    }
     #[test]
     fn manifest_has_unique_files_and_matches_language_and_translation_choices() {
         let mut ids = HashSet::new();

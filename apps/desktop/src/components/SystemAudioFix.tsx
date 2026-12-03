@@ -15,7 +15,8 @@ export function SystemAudioFix({ live = false }: { live?: boolean }) {
     return (
       <>
         <span role="status">
-          In System Settings, turn on Vyrra Desktop, then choose Quit &amp; Reopen. Not listed? Add it with +.
+          In System Settings, turn on Vyrra Desktop, then choose Quit &amp; Reopen. Not listed? Add it with +. Audio
+          only, never the screen.
           {live && " These notes end when Vyrra restarts."}
         </span>
         <button type="button" className="quiet-link" onClick={() => void openPrivacySettings("screen").catch(() => {})}>

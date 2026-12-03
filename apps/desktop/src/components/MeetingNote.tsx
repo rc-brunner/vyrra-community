@@ -167,8 +167,9 @@ export function Transcript({ plan, live, lines }: { plan: MeetingPlan; live: boo
   const turns = useMemo(() => transcriptTurns(plan.transcript), [plan.transcript]);
   const unsaved = unsavedTurns(turns, lines);
   const scroller = useRef<HTMLDivElement>(null);
-  // Follow new words only while the reader is at the bottom, so scrolling back to read isn't interrupted.
+  // New words are followed until the reader scrolls up, and again once they are back at the end.
   const following = useRef(true);
+  const top = useRef(0);
   useLayoutEffect(() => {
     const el = scroller.current;
     if (live && el && following.current) el.scrollTop = el.scrollHeight;
@@ -186,7 +187,10 @@ export function Transcript({ plan, live, lines }: { plan: MeetingPlan; live: boo
       aria-live={live ? "polite" : "off"}
       onScroll={(e) => {
         const el = e.currentTarget;
-        following.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+        // A line that gets shorter moves the view up too, but leaves it at the end.
+        if (el.scrollHeight - el.scrollTop - el.clientHeight < 8) following.current = true;
+        else if (el.scrollTop < top.current) following.current = false;
+        top.current = el.scrollTop;
       }}
     >
       <SavedTurns turns={turns} />

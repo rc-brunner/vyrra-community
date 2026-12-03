@@ -10,9 +10,32 @@ use runtime::runtime_status;
 use shortcuts::{
     activate_native_shortcuts, configure_native_shortcuts, native_shortcut_configuration,
 };
+use std::time::{Duration, Instant};
+
+/// How long quitting waits for a note to save its last words.
+const QUIT_WAIT: Duration = Duration::from_secs(3);
+
+/// Ends what is running before the process goes. Quitting from the menu or the Dock closes no
+/// window first, so this is the one place every way out passes.
+fn wind_down(app: &tauri::AppHandle) {
+    use tauri::Manager;
+    let deadline = Instant::now() + QUIT_WAIT;
+    if let Some(state) = app.try_state::<dictation::Dictation>() {
+        state.cancel();
+    }
+    if let Some(state) = app.try_state::<meetings::Meetings>() {
+        state.shutdown();
+        // A note keeps what it heard. Its last chunks are decoded and saved first.
+        while state.is_recording() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+    dictation::retire(deadline);
+}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    dictation::prepare();
     let native_state = NativeActionState::default();
     let startup_state = native_state.clone();
 
@@ -109,6 +132,11 @@ pub fn run() {
             updates::update_set_auto,
             updates::update_open_releases
         ])
-        .run(tauri::generate_context!())
-        .expect("Vyrra Desktop failed to start");
+        .build(tauri::generate_context!())
+        .expect("Vyrra Desktop failed to start")
+        .run(|app, event| {
+            if let tauri::RunEvent::Exit = event {
+                wind_down(app);
+            }
+        });
 }

@@ -33,13 +33,12 @@ const RUN: usize = 5;
 /// Sustained sound a chunk needs before it is decoded (140 ms). A reply as short as "Yep" has it.
 const VOICED: usize = 7;
 
-/// Whether a chunk holds sustained sound well above its own noise floor. Room noise, typing and
-/// clicks fail this test, so Whisper never sees them and can't invent phrases such as
-/// "See you next time!" from them.
-pub fn has_speech(pcm: &[f32]) -> bool {
+/// How much of a chunk is sustained sound well above its own noise floor, in samples. Room noise,
+/// typing and clicks don't count.
+pub fn voiced(pcm: &[f32]) -> usize {
     let frames: Vec<f32> = pcm.chunks(FRAME).map(energy).collect();
     if frames.len() < RUN {
-        return false;
+        return 0;
     }
     let mut sorted = frames.clone();
     sorted.sort_by(f32::total_cmp);
@@ -58,7 +57,13 @@ pub fn has_speech(pcm: &[f32]) -> bool {
             run = 0;
         }
     }
-    voiced >= VOICED
+    voiced * FRAME
+}
+
+/// Whether a chunk holds enough of that sound to be speech. Whisper never sees one that doesn't,
+/// so it can't invent phrases such as "See you next time!" from noise.
+pub fn has_speech(pcm: &[f32]) -> bool {
+    voiced(pcm) >= VOICED * FRAME
 }
 
 /// Where the next chunk should end. After [`MIN_CHUNK`] it ends at the first pause long enough

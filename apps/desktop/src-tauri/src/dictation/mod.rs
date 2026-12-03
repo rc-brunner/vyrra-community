@@ -1,6 +1,7 @@
 pub(crate) mod audio;
 pub(crate) mod catalog;
 mod engine;
+pub(crate) use engine::{prepare, retire};
 pub mod feedback;
 pub mod hotkeys;
 mod insertion;

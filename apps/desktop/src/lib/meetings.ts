@@ -162,6 +162,8 @@ async function refreshLive() {
   try {
     const next = await invoke<LiveNotes | null>("meeting_active");
     if (JSON.stringify(next) === JSON.stringify(live)) return;
+    // The clock moves on every read. The lines stay the same array until a word of them changes.
+    if (next && live && JSON.stringify(next.lines) === JSON.stringify(live.lines)) next.lines = live.lines;
     if (live && live.key !== next?.key && live.lines.length) {
       lingering = { key: live.key, lines: live.lines };
       clearTimeout(lingerTimer);
