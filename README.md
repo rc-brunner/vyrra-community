@@ -28,7 +28,7 @@ Competitor details checked in December 2026: [Wispr Flow plans](https://docs.wis
 
 On iPhone and desktop, install the speech model once to dictate on your device. Android uses the phone’s on-device speech recognizer and needs a supported language pack.
 
-The Mac app updates itself from 0.2.0 on: choose **Update available** in the sidebar when it appears. If you have 0.1, download the current version once. [How desktop updates work](docs/desktop-updates.md). If you install the direct Android APK, use GitHub for updates. The Google Play edition uses a different signing certificate. On Linux, copy transcripts from the library. See the [Linux release notes](https://github.com/rc-brunner/vyrra-community/releases/tag/linux-v0.1.1) for the supported features and installation steps.
+The Mac app updates itself from 0.2.0 on: choose **Update available** in the sidebar when it appears. If you have 0.1, download the current version once. Keep **Vyrra Desktop** in your Applications folder and open it from there, so it can replace itself when it updates. [How desktop updates work](docs/desktop-updates.md). If you install the direct Android APK, use GitHub for updates. The Google Play edition uses a different signing certificate. On Linux, copy transcripts from the library. See the [Linux release notes](https://github.com/rc-brunner/vyrra-community/releases/tag/linux-v0.1.1) for the supported features and installation steps.
 
 ## Desktop
 
