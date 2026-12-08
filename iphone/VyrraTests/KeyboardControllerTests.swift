@@ -284,6 +284,126 @@ final class KeyboardControllerTests: XCTestCase {
         XCTAssertEqual(keyboard.host.text, "some sample text")
     }
 
+    private func finger(_ key: UIButton) -> KeyboardTestTouch {
+        KeyboardTestTouch(view: key, point: CGPoint(x: key.bounds.midX, y: key.bounds.midY))
+    }
+
+    private func typedKey(_ label: String, on controller: TestKeyboard) throws -> KeyboardKeyButton {
+        try XCTUnwrap(keys(controller).first { $0.accessibilityLabel == label } as? KeyboardKeyButton)
+    }
+
+    func testCaseAndReturnChangesKeepTheSameKeyAndPreviewCoversItsWholeFace() throws {
+        let k = keyboard()
+        let a = try typedKey("a", on: k)
+        let f = finger(a)
+        a.touchesBegan([f], with: nil)
+        let popup = try XCTUnwrap(k.view.subviews.first { $0.accessibilityIdentifier == "key-character-preview" })
+        let face = a.convert(a.bounds, to: k.view)
+        XCTAssertEqual(popup.frame.maxY, face.maxY, accuracy: 0.01)
+        XCTAssertLessThan(popup.frame.minY, face.minY)
+        XCTAssertEqual(popup.layer.shadowOpacity, 0)
+        a.touchesEnded([f], with: nil)
+        XCTAssertEqual(k.host.text, "A")
+        XCTAssertIdentical(try typedKey("a", on: k), a)
+        XCTAssertEqual(a.configuration?.title, "a")
+        XCTAssertEqual(popup.layer.animationKeys() ?? [], [])
+    }
+
+    func testOverlappingSpaceAndReturnStayBehindTheLetterThatStartedFirst() throws {
+        for label in ["Space", "Return"] {
+            let k = keyboard()
+            let a = try typedKey("a", on:k), action = try typedKey(label, on:k)
+            let f = finger(a), second = finger(action)
+            a.touchesBegan([f], with:nil); action.touchesBegan([second], with:nil)
+            action.touchesEnded([second], with:nil)
+            XCTAssertEqual(k.host.text, "")
+            a.touchesEnded([f], with:nil)
+            XCTAssertEqual(k.host.text, label == "Space" ? "A " : "A\n")
+        }
+    }
+
+    func testHeldShiftUppercasesAChordInBothReleaseOrders() throws {
+        for shiftFirst in [true,false] {
+            let k = keyboard()
+            k.host.autocapitalizationType = .none; k.textDidChange(nil)
+            let shift = try typedKey("Shift", on:k), a = try typedKey("a", on:k)
+            let s = finger(shift), t = finger(a)
+            shift.touchesBegan([s], with:nil); XCTAssertEqual(a.configuration?.title,"A")
+            a.touchesBegan([t], with:nil)
+            if shiftFirst { shift.touchesEnded([s], with:nil) }
+            a.touchesEnded([t], with:nil)
+            if !shiftFirst { shift.touchesEnded([s], with:nil) }
+            try tap("b", on:k)
+            XCTAssertEqual(k.host.text,"Ab")
+        }
+    }
+
+    func testAccentsReleaseSelectsOnceAndCancellationLeavesNoCharacter() throws {
+        for cancel in [true,false] {
+            let k = keyboard()
+            k.host.autocapitalizationType = .none; k.textDidChange(nil)
+            let e = try typedKey("e", on:k), f = finger(e)
+            e.touchesBegan([f], with:nil)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.48))
+            let strip = try XCTUnwrap(k.view.subviews.compactMap { $0 as? KeyboardAlternateStrip }.first)
+            XCTAssertFalse(strip.isHidden)
+            f.point.x += e.bounds.width
+            e.touchesMoved([f], with:nil)
+            if cancel { e.touchesCancelled([f], with:nil) } else { e.touchesEnded([f], with:nil) }
+            XCTAssertTrue(strip.isHidden)
+            XCTAssertEqual(k.host.text, cancel ? "" : "è")
+        }
+    }
+
+    func testHeldNumberPageCanCancelLatchOrTypeASingleSymbol() throws {
+        for outcome in ["cancel","latch","symbol"] {
+            let k = keyboard()
+            let num = try typedKey("Numbers", on:k)
+            let origin = finger(num)
+            num.touchesBegan([origin], with:nil); k.view.layoutIfNeeded()
+            if outcome == "symbol" {
+                let one = try typedKey("1", on:k)
+                origin.point = one.convert(CGPoint(x:one.bounds.midX, y:one.bounds.midY),to:num)
+                num.touchesMoved([origin], with:nil)
+            }
+            if outcome == "cancel" { num.touchesCancelled([origin],with:nil) } else { num.touchesEnded([origin],with:nil) }
+            XCTAssertEqual(k.host.text, outcome == "symbol" ? "1" : "")
+            XCTAssertNotNil(keys(k).first { $0.accessibilityLabel == (outcome == "latch" ? "1" : "a") })
+        }
+    }
+
+    func testCharacterPreviewCanBeDisabledAndTypingImpactIsOnePerPress() throws {
+        let k = keyboard()
+        var settings = KeyboardAppearancePreferences(); settings.characterPreviewEnabled = false
+        settings.typingHapticsEnabled = true; k.testAppearance = settings; k.reloadPayload()
+        let a = try typedKey("a", on:k), f = finger(a)
+        a.touchesBegan([f],with:nil); a.touchesMoved([f],with:nil); a.touchesEnded([f],with:nil)
+        XCTAssertEqual(k.host.text, "A")
+        XCTAssertTrue(k.view.subviews.first { $0.accessibilityIdentifier == "key-character-preview" }!.isHidden)
+        XCTAssertEqual(k.typingImpacts, 1)
+        settings.hapticsEnabled = false; k.testAppearance = settings; k.reloadPayload()
+        _ = a.accessibilityActivate(); XCTAssertEqual(k.typingImpacts,1)
+    }
+
+    func testAChangedDocumentDiscardsBothHeldAndQueuedTouches() throws {
+        let k = keyboard()
+        let a = try typedKey("a",on:k), b = try typedKey("b",on:k), f=finger(a), t=finger(b)
+        a.touchesBegan([f],with:nil); b.touchesBegan([t],with:nil); b.touchesEnded([t],with:nil)
+        k.host.documentIdentifier = UUID(); k.textDidChange(nil)
+        a.touchesEnded([f],with:nil)
+        XCTAssertEqual(k.host.text,"")
+    }
+
+    func testSideGuttersAndSpaceBoundaryReachTheExpectedKey() throws {
+        let k=keyboard()
+        let q=try typedKey("q",on:k), p=try typedKey("p",on:k), space=try typedKey("Space",on:k)
+        let y=q.convert(q.bounds,to:k.view).midY
+        XCTAssertIdentical(k.view.hitTest(CGPoint(x:1,y:y),with:nil),q)
+        XCTAssertIdentical(k.view.hitTest(CGPoint(x:k.view.bounds.maxX-1,y:y),with:nil),p)
+        let face = space.convert(space.bounds,to:k.view)
+        XCTAssertIdentical(k.view.hitTest(CGPoint(x:face.minX-1,y:face.midY),with:nil),space)
+    }
+
     func testRowSpacingIsAnActiveTypingArea() throws {
         let keyboard = keyboard()
         let q = try XCTUnwrap(keys(keyboard).first { $0.accessibilityLabel == "q" })
@@ -667,6 +787,10 @@ private final class TestKeyboard: KeyboardViewController {
     let host = KeyboardTestDocument()
     /// Stands in for the App Group: on with a payload, or off like Full Access off.
     var testSharedContainer: (hasSharedContainer: Bool, payload: KeyboardSharedPayload?) = (false, nil)
+    var testAppearance: KeyboardAppearancePreferences?
+    var typingImpacts = 0
+    override func readKeyboardAppearance() -> KeyboardAppearancePreferences? { testAppearance }
+    override func playTypingImpact() { typingImpacts += 1 }
     var requiresGlobe: Bool?
     private(set) var writtenCommands: [KeyboardSessionCommand] = []
     private(set) var finishFeedbackCount = 0

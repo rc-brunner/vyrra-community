@@ -1596,6 +1596,20 @@ private struct KeyboardSetupView: View {
                             .pickerStyle(.menu)
                         }
                         .padding(.vertical, 14)
+                        Divider()
+                        Toggle("Character Preview", isOn: Binding(
+                            get: { keyboardAppearance.showsCharacterPreview },
+                            set: { keyboardAppearance.characterPreviewEnabled = $0 }
+                        ))
+                        .accessibilityHint("Enlarge a letter while you press it.")
+                        .padding(.vertical, 12)
+                        Divider()
+                        Toggle("Typing Haptics", isOn: Binding(
+                            get: { keyboardAppearance.typingHapticsEnabled ?? false },
+                            set: { keyboardAppearance.typingHapticsEnabled = $0 }
+                        ))
+                        .accessibilityHint("Feel a light tap for each key. This also requires Vyrra’s Haptic Feedback setting.")
+                        .padding(.vertical, 12)
                         if appearanceSaveFailed {
                             Text("Couldn't save keyboard preferences. Try again.")
                                 .font(.footnote)

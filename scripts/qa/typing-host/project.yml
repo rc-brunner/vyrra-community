@@ -1,0 +1,35 @@
+name: TypingCheck
+options:
+  bundleIdPrefix: ai.vyrra.qa
+  deploymentTarget:
+    iOS: "18.0"
+settings:
+  GENERATE_INFOPLIST_FILE: YES
+  SWIFT_VERSION: "5.0"
+  TARGETED_DEVICE_FAMILY: 1
+targets:
+  TypingCheck:
+    type: application
+    platform: iOS
+    sources: [App]
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: ai.vyrra.qa.typingcheck
+      INFOPLIST_KEY_UILaunchScreen_Generation: YES
+      INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+      INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
+  TypingCheckUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [Tests]
+    dependencies:
+      - target: TypingCheck
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: ai.vyrra.qa.typingcheck.uitests
+      TEST_TARGET_NAME: TypingCheck
+schemes:
+  TypingCheck:
+    build:
+      targets:
+        TypingCheck: all
+    test:
+      targets: [TypingCheckUITests]
