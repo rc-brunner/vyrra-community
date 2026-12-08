@@ -133,13 +133,33 @@ final class KeyboardGeometryTests: XCTestCase {
 
     func testStandardPhonePitchMatchesMeasuredUSKeyboard() {
         for (width, pitch): (CGFloat, CGFloat) in [(402, 54), (440, 56), (874, 40)] {
-            let layout = KeyboardPhoneLayout.profile(width: width, phone: true)
+            let layout = KeyboardPhoneLayout.profile(width: width, phone: true, systemMajorVersion: 27)
             XCTAssertEqual(layout.keyHeight(size: .standard) + layout.gap(size: .standard), pitch)
             XCTAssertGreaterThan(layout.contentHeight(size: .large), layout.contentHeight(size: .standard))
         }
-        XCTAssertEqual(KeyboardPhoneLayout.profile(width: 874, phone: false), .regular)
+        XCTAssertEqual(KeyboardPhoneLayout.profile(width: 874, phone: false, systemMajorVersion: 27), .regular)
         XCTAssertEqual(KeyboardPhoneLayout.landscape.sideInset(width:874, screenWidth:874),79)
         XCTAssertEqual(KeyboardPhoneLayout.landscape.sideInset(width:724, screenWidth:874)+75,79)
+    }
+
+    func testLandscapeRowsMatchTheSystemVersionOnTheSamePhone() {
+        for viewport: CGFloat in [698, 724, 932] {
+            let v26 = KeyboardPhoneLayout.profile(width: viewport, phone: true, systemMajorVersion: 26)
+            let v27 = KeyboardPhoneLayout.profile(width: viewport, phone: true, systemMajorVersion: 27)
+            XCTAssertTrue(v26.isLandscape)
+            XCTAssertTrue(v27.isLandscape)
+            XCTAssertEqual(v26.keyHeight(size: .standard) + v26.gap(size: .standard), 35.25)
+            XCTAssertEqual(v27.keyHeight(size: .standard) + v27.gap(size: .standard), 40)
+            XCTAssertEqual(v26.rowsHeight(size: .standard), 133)
+            XCTAssertEqual(v26.sideInset(width: viewport, screenWidth: 932),
+                           v27.sideInset(width: viewport, screenWidth: 932))
+            XCTAssertLessThan(v26.rowsHeight(size: .compact), v26.rowsHeight(size: .standard))
+            XCTAssertLessThan(v26.rowsHeight(size: .standard), v26.rowsHeight(size: .large))
+        }
+        for os in [18, 26, 27] {
+            XCTAssertEqual(KeyboardPhoneLayout.profile(width: 430, phone: true, systemMajorVersion: os), .widePortrait)
+            XCTAssertEqual(KeyboardPhoneLayout.profile(width: 932, phone: false, systemMajorVersion: os), .regular)
+        }
     }
 
     func testActionRowSplitPointsFollowTheLetterGridAtBothWidths() {

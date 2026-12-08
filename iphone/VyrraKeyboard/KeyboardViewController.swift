@@ -60,6 +60,7 @@ class KeyboardViewController: UIInputViewController {
     private var lastPresenceWrite = Date.distantPast
     private var isKeyboardVisible = false
     private var appearance = KeyboardAppearancePreferences()
+    private static let systemMajorVersion = ProcessInfo.processInfo.operatingSystemVersion.majorVersion
     private var layoutProfile = KeyboardPhoneLayout.regular
     private var sideConstraints: [NSLayoutConstraint] = []
     private var renderedCase: KeyboardShiftState?
@@ -219,7 +220,10 @@ class KeyboardViewController: UIInputViewController {
         super.viewWillLayoutSubviews()
         let width = view.bounds.width
         guard width > 0 else { return }
-        let profile = KeyboardPhoneLayout.profile(width: width, phone: traitCollection.userInterfaceIdiom == .phone)
+        let profile = KeyboardPhoneLayout.profile(
+            width: width, phone: traitCollection.userInterfaceIdiom == .phone,
+            systemMajorVersion: Self.systemMajorVersion
+        )
         let screen = view.window?.windowScene?.screen.bounds.size
         let landscapeWidth = screen.map { max($0.width, $0.height) } ?? width
         let inset = profile.sideInset(width: width, screenWidth: landscapeWidth)
@@ -974,7 +978,7 @@ class KeyboardViewController: UIInputViewController {
     }
 
     private func bottomRow(modeTitle: String) -> [KeySpec] {
-        let outer: CGFloat = layoutProfile == .landscape ? 2 : 2.5
+        let outer: CGFloat = layoutProfile.isLandscape ? 2 : 2.5
         var row: [KeySpec] = [KeySpec(kind: .modeSwitch(modeTitle), width: showsInputModeSwitchKey ? outer / 2 : outer)]
         if showsInputModeSwitchKey {
             row.append(KeySpec(kind: .globe, width: outer / 2))
@@ -1241,14 +1245,14 @@ class KeyboardViewController: UIInputViewController {
         }
         let frame = key.convert(key.bounds, to: view)
         let edge = keyboardShell.frame.minX + containerStack.frame.minX
-        let width = min(view.bounds.width - 2 * edge, frame.width + (layoutProfile == .landscape ? 16 : 24))
+        let width = min(view.bounds.width - 2 * edge, frame.width + (layoutProfile.isLandscape ? 16 : 24))
         guard width >= frame.width, frame.height > 0 else { keyPreview.isHidden = true; return }
         let top = max(view.bounds.minY, frame.minY - (frame.height * 1.5).rounded())
         keyPreview.frame = CGRect(x: min(max(frame.midX - width / 2, edge), view.bounds.width - width - edge),
                                   y: top, width: width, height: frame.maxY - top)
         keyPreview.configure(text: text, key: key.convert(key.bounds, to: keyPreview),
                              fill: palette.key, ink: palette.text,
-                             fontSize: (layoutProfile == .landscape ? 29 : 36) * appearance.textSize.scale)
+                             fontSize: (layoutProfile.isLandscape ? 29 : 36) * appearance.textSize.scale)
         keyPreview.isHidden = false
         view.bringSubviewToFront(keyPreview)
     }
@@ -1256,7 +1260,7 @@ class KeyboardViewController: UIInputViewController {
     private func fontSize(for kind: KeyKind) -> CGFloat {
         switch kind {
         case .text:
-            return layoutProfile == .landscape ? 20 : (keyboardMode == .letters ? 23 : 22)
+            return layoutProfile.isLandscape ? 20 : (keyboardMode == .letters ? 23 : 22)
         case .space:
             return 16
         case .modeSwitch:
@@ -1264,7 +1268,7 @@ class KeyboardViewController: UIInputViewController {
         case .return:
             return 16
         case .shift, .delete, .globe:
-            return layoutProfile == .landscape ? 16 : 18
+            return layoutProfile.isLandscape ? 16 : 18
         }
     }
 
