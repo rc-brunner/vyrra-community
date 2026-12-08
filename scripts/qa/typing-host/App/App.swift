@@ -30,7 +30,16 @@ final class TypingScene: UIResponder, UIWindowSceneDelegate {
 }
 final class Editor: UIViewController, UITextViewDelegate {
   private let commitMarker = UIView()
+  private let clock = UILabel()
+  private var firstEdit: TimeInterval?
+  private var edits: [String] = []
   func textViewDidChange(_ textView: UITextView) {
+    if clock.superview != nil {
+      let now = ProcessInfo.processInfo.systemUptime
+      if firstEdit == nil { firstEdit = now }
+      edits.append("\(Int(((now - (firstEdit ?? now))*1000).rounded()))/\(textView.text.count)")
+      clock.accessibilityValue = edits.joined(separator: ",")
+    }
     let colors: [UIColor] = [.black, .red, .green, .blue, .purple]
     commitMarker.backgroundColor = colors[textView.text.count % colors.count]
   }
@@ -44,10 +53,31 @@ final class Editor: UIViewController, UITextViewDelegate {
     field.autocapitalizationType = .none
     field.font = .systemFont(ofSize: 21)
     field.delegate = self
+    if ProcessInfo.processInfo.arguments.contains("--control-clock") {
+      field.text = String(repeating: "small rocks ", count: 8)
+      field.selectedRange = NSRange(location: (field.text as NSString).length, length: 0)
+      clock.frame = CGRect(x: 15, y: 158, width: 180, height: 20)
+      clock.text = "Test edits"; clock.isAccessibilityElement = true
+      clock.accessibilityIdentifier = "test-edit-clock"; clock.accessibilityValue = ""
+      view.addSubview(clock)
+    }
     commitMarker.frame = CGRect(x: 20, y: 220, width: 24, height: 24)
     commitMarker.backgroundColor = .black
     view.addSubview(commitMarker)
     view.addSubview(field)
+    if ProcessInfo.processInfo.arguments.contains("--measure-keys") {
+      let marker = UIButton(type: .custom)
+      marker.frame = CGRect(x: 90, y: 202, width: 50, height: 40)
+      marker.accessibilityLabel = "Next test marker"
+      var phase = 0
+      func paint() {
+        marker.backgroundColor = UIColor(red: CGFloat(phase)/12, green: 0.74, blue: 0.27, alpha: 1)
+        marker.accessibilityValue = String(phase)
+      }
+      paint()
+      marker.addAction(UIAction { _ in phase += 1; paint() }, for: .touchUpInside)
+      view.addSubview(marker)
+    }
     NSLayoutConstraint.activate([
       field.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 20),
       field.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -20),

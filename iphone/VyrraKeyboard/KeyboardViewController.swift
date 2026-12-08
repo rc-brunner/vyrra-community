@@ -23,7 +23,7 @@ class KeyboardViewController: UIInputViewController {
     private var payloadObservation: KeyboardStoreObservation?
     private var keyButtons: [KeyboardKeyButton] = []
     private let keyPreview = KeyboardCharacterPreview()
-    private var previewTouches: [(owner: ObjectIdentifier, key: KeyboardKeyButton)] = []
+    private var previewTouches: [(owner: ObjectIdentifier, key: KeyboardFeedbackButton)] = []
     private var previewDismissal: DispatchWorkItem?
     private var previewGeneration = 0
     private let letterOrder = KeyboardLetterOrder()
@@ -62,6 +62,11 @@ class KeyboardViewController: UIInputViewController {
     private var appearance = KeyboardAppearancePreferences()
     private static let systemMajorVersion = ProcessInfo.processInfo.operatingSystemVersion.majorVersion
     private var layoutProfile = KeyboardPhoneLayout.regular
+    private var rowMetrics: KeyboardRowMetrics {
+        layoutProfile.rows(size: appearance.size, phone: traitCollection.userInterfaceIdiom == .phone,
+                           os: Self.systemMajorVersion)
+    }
+    private var bottomConstraint: NSLayoutConstraint?
     private var sideConstraints: [NSLayoutConstraint] = []
     private var renderedCase: KeyboardShiftState?
     private var preferredHeightConstraint: NSLayoutConstraint?
@@ -169,7 +174,7 @@ class KeyboardViewController: UIInputViewController {
         view.backgroundColor = palette.background
         view.clipsToBounds = true
 
-        let height = view.heightAnchor.constraint(equalToConstant: appearance.size.contentHeight)
+        let height = view.heightAnchor.constraint(equalToConstant: rowMetrics.contentHeight)
         preferredHeightConstraint = height
         height.priority = .required
         height.isActive = true
@@ -183,9 +188,11 @@ class KeyboardViewController: UIInputViewController {
             containerStack.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: KeyboardGeometry.horizontalInset),
             view.trailingAnchor.constraint(equalTo: containerStack.trailingAnchor, constant: KeyboardGeometry.horizontalInset)
         ]
+        let bottom = containerStack.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -rowMetrics.bottom)
+        bottomConstraint = bottom
         NSLayoutConstraint.activate(sideConstraints + [
             containerStack.topAnchor.constraint(equalTo: view.topAnchor, constant: KeyboardGeometry.topInset),
-            containerStack.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -KeyboardGeometry.bottomInset)
+            bottom
         ])
 
         configureCommandBar()
@@ -236,9 +243,10 @@ class KeyboardViewController: UIInputViewController {
     }
 
     private func updateSizeConstraints() {
-        preferredHeightConstraint?.constant = layoutProfile.contentHeight(size: appearance.size)
-        keyRowsHeightConstraint?.constant = layoutProfile.rowsHeight(size: appearance.size)
-        keyboardStack.spacing = layoutProfile.gap(size: appearance.size)
+        preferredHeightConstraint?.constant = rowMetrics.contentHeight
+        keyRowsHeightConstraint?.constant = rowMetrics.rowsHeight
+        keyboardStack.spacing = rowMetrics.gap
+        bottomConstraint?.constant = -rowMetrics.bottom
     }
 
     private func configureCommandBar() {
@@ -403,7 +411,7 @@ class KeyboardViewController: UIInputViewController {
 
     private func configureKeyboardShell() {
         keyboardShell.translatesAutoresizingMaskIntoConstraints = false
-        let shellHeight = keyboardShell.heightAnchor.constraint(equalToConstant: appearance.size.keyRowsHeight)
+        let shellHeight = keyboardShell.heightAnchor.constraint(equalToConstant: rowMetrics.rowsHeight)
         keyRowsHeightConstraint = shellHeight
         shellHeight.priority = .required
         shellHeight.isActive = true
@@ -412,7 +420,7 @@ class KeyboardViewController: UIInputViewController {
 
         keyboardStack.axis = .vertical
         keyboardStack.distribution = .fill
-        keyboardStack.spacing = appearance.size.rowGap
+        keyboardStack.spacing = rowMetrics.gap
         keyboardStack.translatesAutoresizingMaskIntoConstraints = false
         keyboardShell.addSubview(keyboardStack)
 
@@ -489,7 +497,7 @@ class KeyboardViewController: UIInputViewController {
     private func reloadAppearance() {
         guard let newAppearance = readKeyboardAppearance(), newAppearance != appearance else { return }
         let resized = newAppearance.size != appearance.size || newAppearance.textSize != appearance.textSize
-        if !newAppearance.showsCharacterPreview { clearCharacterPreview() }
+        if (!newAppearance.showsCharacterPreview || !newAppearance.showsControlPreview) { clearCharacterPreview() }
         appearance = newAppearance
         if appearance.playsTypingHaptics { typingImpact.prepare() }
         guard resized else { return }
@@ -843,7 +851,7 @@ class KeyboardViewController: UIInputViewController {
         }
 
         keyButtons.removeAll()
-        keyRows.forEach { keyboardStack.addArrangedSubview(makeKeyRow($0)) }
+        populateRows(in: keyboardStack)
         refreshKeyFaces()
     }
 
@@ -888,14 +896,16 @@ class KeyboardViewController: UIInputViewController {
         stack.axis = .vertical; stack.spacing = keyboardStack.spacing
         savedLetterButtons = keyButtons; keyButtons = []
         keyboardMode = .symbols; numberOverlay = overlay
-        keyRows.forEach { stack.addArrangedSubview(makeKeyRow($0)) }
+        populateRows(in: stack)
         overlay.addSubview(stack); keyboardShell.addSubview(overlay)
         keyboardStack.accessibilityElementsHidden = true
         overlay.layoutIfNeeded(); stack.layoutIfNeeded()
+        owner.feedbackMirror = keyButtons.first { if case .modeSwitch("ABC") = $0.kind { return true }; return false }
     }
 
     private func finishNumberPageIfPossible() {
         guard activeKeyTouches == 0, let mode = leaveNumberPage, let overlay = numberOverlay else { return }
+        heldNumberPage?.feedbackMirror = nil
         overlay.removeFromSuperview()
         keyboardStack.accessibilityElementsHidden = false
         keyButtons = savedLetterButtons; savedLetterButtons = []
@@ -993,21 +1003,32 @@ class KeyboardViewController: UIInputViewController {
         return row
     }
 
-    private func makeKeyRow(_ rowSpec: KeyboardRowSpec) -> KeyboardKeyRowView {
+    private func populateRows(in stack: UIStackView) {
+        for (index, row) in keyRows.enumerated() {
+            let keys = makeKeyRow(row, action: index == 3)
+            stack.addArrangedSubview(keys)
+            if index == 2 { stack.setCustomSpacing(rowMetrics.actionGap, after: keys) }
+        }
+    }
+
+    private func makeKeyRow(_ rowSpec: KeyboardRowSpec, action: Bool) -> KeyboardKeyRowView {
         KeyboardKeyRowView(
-            buttons: rowSpec.keys.map { (makeKeyButton($0), $0.width) },
+            buttons: rowSpec.keys.map { (makeKeyButton($0, faceRise: action ? rowMetrics.actionFaceRise : 0), $0.width) },
             referenceUnitCount: rowSpec.referenceUnitCount,
-            height: layoutProfile.keyHeight(size: appearance.size),
+            height: action ? rowMetrics.action : rowMetrics.letter,
             letterControls: rowSpec.letterControls,
-            actionCells: rowSpec.keys.contains { if case .space = $0.kind { return true }; return false }
+            actionCells: action
         )
     }
 
-    private func makeKeyButton(_ spec: KeySpec) -> UIButton {
+    private func makeKeyButton(_ spec: KeySpec, faceRise: CGFloat) -> UIButton {
         let isGlobe: Bool = { if case .globe = spec.kind { return true }; return false }()
-        let button: UIButton = isGlobe ? UIButton(type: .system) : KeyboardKeyButton(type: .custom)
+        let button: KeyboardFeedbackButton = isGlobe ? KeyboardGlobeButton(type: .custom) : KeyboardKeyButton(type: .custom)
+        button.faceRise = faceRise
+        button.pressedInk = colorStyle == .dark ? UIColor(white: 1, alpha: 0.25) : UIColor(red: 0, green: 0, blue: 0.05, alpha: 0.227)
         var configuration = UIButton.Configuration.filled()
         configuration.cornerStyle = .fixed
+        configuration.background.backgroundInsets.top = -faceRise
         configuration.background.cornerRadius = KeyboardGeometry.cornerRadius
         configuration.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 2, bottom: 0, trailing: 2)
         configuration.baseBackgroundColor = palette.key
@@ -1052,19 +1073,34 @@ class KeyboardViewController: UIInputViewController {
         button.titleLabel?.minimumScaleFactor = 0.75
         button.accessibilityLabel = accessibilityLabel(for: spec.kind)
         button.accessibilityTraits.insert(.keyboardKey)
-        if isGlobe {
+        button.kind = spec.kind
+        if let globe = button as? KeyboardGlobeButton {
+            globe.previewActivity = { [weak self, weak globe] pressed in
+                guard let globe else { return }
+                self?.changeCharacterPreview(owner: globe, candidate: pressed ? globe : nil, released: !pressed)
+            }
             button.addTarget(self, action: #selector(handleInputModeList(from:with:)), for: .allTouchEvents)
         } else {
             button.addAction(UIAction { [weak self] _ in self?.handleKey(spec.kind) }, for: .touchUpInside)
         }
         if let key = button as? KeyboardKeyButton {
-            key.kind = spec.kind
             key.typingFeedback = { [weak self] in
                 guard let self, self.appearance.playsTypingHaptics, !UIAccessibility.isVoiceOverRunning else { return }
                 self.playTypingImpact()
             }
             if case .text = spec.kind { key.previewText = title }
-            if case .delete = spec.kind { key.behavior = .delete }
+            if case .delete = spec.kind {
+                key.behavior = .delete
+                key.deleteWordGroup = { [weak self] in
+                    guard let self, !self.showsDictationPanel, !self.isTrackpadActive else { return }
+                    let document = self.textDocumentProxy
+                    let count = KeyboardDeleteCadence.deletionCount(before: document.documentContextBeforeInput,
+                        hasSelection: document.selectedText?.isEmpty == false)
+                    self.pendingSpaceTap = nil
+                    for _ in 0..<count { document.deleteBackward() }
+                    self.synchronizeInputTraits()
+                }
+            }
             if case .space = spec.kind {
                 key.behavior = .space
                 key.accessibilityHint = "Touch and hold, then slide to move the cursor."
@@ -1207,13 +1243,15 @@ class KeyboardViewController: UIInputViewController {
         keyPreview.alpha = 1
     }
 
-    private func changeCharacterPreview(owner: KeyboardKeyButton, candidate: KeyboardKeyButton?, released: Bool) {
+    private func changeCharacterPreview(owner: KeyboardFeedbackButton, candidate: KeyboardFeedbackButton?, released: Bool) {
         let id = ObjectIdentifier(owner)
         let previous = previewTouches.last?.owner
         previewTouches.removeAll { $0.owner == id }
-        if let candidate, candidate.previewText != nil {
+        if let candidate, candidate.previewText != nil || (appearance.showsControlPreview && candidate.kind != nil) {
             previewTouches.append((id, candidate))
         } else if previous != id {
+            // A fresh control press dismisses any released letter's brief hold.
+            if candidate != nil && previewTouches.isEmpty && !keyPreview.isHidden { clearCharacterPreview() }
             return
         }
 
@@ -1227,7 +1265,7 @@ class KeyboardViewController: UIInputViewController {
             clearCharacterPreview()
             return
         }
-        guard let key = previewTouches.last?.key, let text = key.previewText else {
+        guard let key = previewTouches.last?.key else {
             guard released, !UIAccessibility.isReduceMotionEnabled else {
                 keyPreview.isHidden = true
                 return
@@ -1245,6 +1283,33 @@ class KeyboardViewController: UIInputViewController {
         }
         let frame = key.convert(key.bounds, to: view)
         let edge = keyboardShell.frame.minX + containerStack.frame.minX
+        guard let text = key.previewText else {
+            let label: String, symbol: String?
+            switch key.kind {
+            case .space: (label, symbol) = ("␣", "space")
+            case .delete: (label, symbol) = ("⌫", "delete.left")
+            case .return:
+                let title = KeyboardInputPolicy.returnTitle(textDocumentProxy.returnKeyType ?? .default)
+                (label, symbol) = (title ?? "↵", title == nil ? "return" : nil)
+            case .shift: (label, symbol) = ("⇧", displayShiftState == .locked ? "capslock.fill" : "shift.fill")
+            case .modeSwitch(let page): (label, symbol) = (page, nil)
+            case .globe: (label, symbol) = ("◎", "globe")
+            default: keyPreview.isHidden = true; return
+            }
+            let fontSize = (layoutProfile.isLandscape ? 18.0 : 22.0) * appearance.textSize.scale
+            let h = min(44, frame.height + 3)
+            let w = min(view.bounds.width-2*edge, max(44, ceil((label as NSString).size(withAttributes:
+                [.font: UIFont.systemFont(ofSize: fontSize, weight: .medium)]).width) + 16))
+            guard w > 0, h > 0 else { keyPreview.isHidden = true; return }
+            keyPreview.frame = CGRect(x: min(max(frame.midX-w/2, edge), view.bounds.width-edge-w),
+                                      y: max(0, frame.minY-key.faceRise-h-3), width: w, height: h)
+            keyPreview.configureControl(title: label, symbol: symbol, fill: palette.key, ink: palette.text, fontSize: fontSize)
+            keyPreview.layer.shadowOpacity = 0.22
+            keyPreview.isHidden = false
+            view.bringSubviewToFront(keyPreview)
+            return
+        }
+        keyPreview.layer.shadowOpacity = 0
         let width = min(view.bounds.width - 2 * edge, frame.width + (layoutProfile.isLandscape ? 16 : 24))
         guard width >= frame.width, frame.height > 0 else { keyPreview.isHidden = true; return }
         let top = max(view.bounds.minY, frame.minY - (frame.height * 1.5).rounded())

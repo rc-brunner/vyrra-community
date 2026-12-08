@@ -11,3 +11,15 @@ xcodebuild -project TypingCheck.xcodeproj -scheme TypingCheck \
 ```
 
 A paired test compares all three row spacings against Apple on the same simulator in portrait and landscape, allowing for display pixel rounding. The reference tests press G, Q, P and G and compare the editor with the expected output in portrait and landscape. They attach a still and report the English keys’ accessibility frames. Apple exposes touch regions in those frames. Compare visible key faces from the stills separately. The gesture tests hold E and slide one column, slide from Shift for a capital, and slide from 123 for a single digit. A separate test checks the corner of Space, sliding to a neighbor and cancellation above the keyboard. The test corpus consists entirely of fixed strings. Use the [A/B editor](../keyboard-compare/README.md) for a manual comparison that leaves the device’s enabled keyboards untouched.
+
+## Portrait faces and control presses
+
+Use a light, Standard-size English keyboard in both runs. The Controls tests press G, Space, Delete, Return, Shift, 123, 1 and ABC at touch coordinates. They verify edits in the actual host field. The test marker timestamps the actions in a screen recording. ControlTiming records elapsed time and the remaining character count for a fixed sample. Only the throwaway test editor has these markers.
+
+Export the Controls attachments and measure the original screenshot pixels. The verifier requires Pillow. It checks all four row tops and heights. The iOS 27 system keyboard switcher leaves the extension four fewer points at the bottom.
+
+```sh
+xcrun xcresulttool export attachments --path Typing.xcresult --output-path portrait-shots
+python3 verify-portrait.py portrait-shots --profile 15-plus-26
+# For an iPhone 17 Pro running iOS 27 use --profile 17-pro-27.
+```

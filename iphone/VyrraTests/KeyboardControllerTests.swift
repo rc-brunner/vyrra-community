@@ -256,8 +256,10 @@ final class KeyboardControllerTests: XCTestCase {
         let key = try XCTUnwrap(keys(keyboard).first { $0.accessibilityLabel == "Delete" } as? KeyboardKeyButton)
         let touch = KeyboardTestTouch(view: key, point: CGPoint(x: key.bounds.midX, y: key.bounds.midY))
         key.touchesBegan([touch], with: nil)
+        XCTAssertEqual(keyboard.host.text, "abcdefghij")
+        RunLoop.main.run(until: Date().addingTimeInterval(0.14))
         XCTAssertEqual(keyboard.host.text, "abcdefghi")
-        RunLoop.main.run(until: Date().addingTimeInterval(0.65))
+        RunLoop.main.run(until: Date().addingTimeInterval(0.61))
         key.touchesEnded([touch], with: nil)
         let afterRelease = keyboard.host.text
         XCTAssertLessThan(afterRelease.count, 9)
@@ -370,6 +372,79 @@ final class KeyboardControllerTests: XCTestCase {
             XCTAssertEqual(k.host.text, outcome == "symbol" ? "1" : "")
             XCTAssertNotNil(keys(k).first { $0.accessibilityLabel == (outcome == "latch" ? "1" : "a") })
         }
+    }
+
+    func testControlsHighlightTheWholeFaceAndEnlargeThePressedSymbol() throws {
+        for (label, expected) in [("Space", "␣"), ("Delete", "⌫"), ("Return", "↵"),
+                                  ("Shift", "⇧"), ("Numbers", "123"), ("Search", "search")] {
+            let k = keyboard(action: label == "Search" ? .search : .default)
+            var settings = KeyboardAppearancePreferences(); settings.controlPreviewEnabled = true
+            k.testAppearance = settings; k.reloadPayload()
+            k.host.text = "sample"
+            let key = try typedKey(label, on: k), touch = finger(key)
+            let cap = try XCTUnwrap(k.view.subviews.compactMap { $0 as? KeyboardCharacterPreview }.first)
+            key.touchesBegan([touch], with: nil)
+            XCTAssertTrue(key.showsPress, label); XCTAssertFalse(cap.isHidden, label)
+            XCTAssertEqual(cap.text?.lowercased(), expected, label)
+            XCTAssertLessThanOrEqual(cap.frame.maxY, key.convert(key.bounds, to: k.view).minY)
+            if label == "Space" { XCTAssertLessThan(cap.bounds.width, key.bounds.width / 2) }
+            if label == "Numbers" {
+                XCTAssertTrue(try typedKey("Letters", on: k).showsPress, "The overlay must show the press")
+            }
+            key.touchesCancelled([touch], with: nil)
+            XCTAssertTrue(cap.isHidden); XCTAssertFalse(key.showsPress)
+            XCTAssertEqual(k.host.text, "sample")
+        }
+    }
+
+    func testActionPageGlobeTrackpadAndDisabledReturnCleanUpTheirFeedback() throws {
+        let k = keyboard()
+        var settings = KeyboardAppearancePreferences(); settings.controlPreviewEnabled = true
+        k.testAppearance = settings; k.reloadPayload()
+        k.requiresGlobe = true; k.textDidChange(nil)
+        let cap = try XCTUnwrap(k.view.subviews.compactMap { $0 as? KeyboardCharacterPreview }.first)
+        let globe = try XCTUnwrap(keys(k).compactMap { $0 as? KeyboardGlobeButton }.first)
+        globe.isHighlighted = true
+        XCTAssertTrue(globe.showsPress); XCTAssertEqual(cap.text, "◎")
+        globe.isHighlighted = false
+        XCTAssertFalse(globe.showsPress)
+        try tap("Numbers", on: k)
+        for (label, title) in [("More symbols", "#+="), ("Letters", "ABC")] {
+            let key = try typedKey(label, on: k), touch = finger(key)
+            key.touchesBegan([touch], with: nil)
+            XCTAssertTrue(key.showsPress); XCTAssertFalse(cap.isHidden); XCTAssertEqual(cap.text, title)
+            key.touchesCancelled([touch], with: nil)
+            XCTAssertFalse(key.showsPress)
+        }
+        try tap("Letters", on: k)
+        let space = try typedKey("Space", on: k), fingerOnSpace = finger(space)
+        space.touchesBegan([fingerOnSpace], with: nil)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.46))
+        XCTAssertFalse(space.showsPress); XCTAssertTrue(cap.isHidden)
+        space.touchesEnded([fingerOnSpace], with: nil)
+        k.host.enablesReturnKeyAutomatically = true; k.textDidChange(nil)
+        let enter = try typedKey("Return", on: k), fingerOnReturn = finger(enter)
+        enter.touchesBegan([fingerOnReturn], with: nil)
+        XCTAssertFalse(enter.showsPress); XCTAssertTrue(cap.isHidden)
+        XCTAssertEqual(k.host.text, "")
+    }
+
+    func testInPlaceStyleLeavesLetterPreviewsAndFullFaceFeedbackEnabled() throws {
+        let k = keyboard()
+        XCTAssertFalse(KeyboardAppearancePreferences().showsControlPreview)
+        let cap = try XCTUnwrap(k.view.subviews.compactMap { $0 as? KeyboardCharacterPreview }.first)
+        let space = try typedKey("Space", on: k), t = finger(space)
+        space.touchesBegan([t], with: nil)
+        XCTAssertTrue(space.showsPress); XCTAssertTrue(cap.isHidden)
+        space.touchesEnded([t], with: nil)
+        XCTAssertFalse(space.showsPress); XCTAssertEqual(k.host.text, " ")
+        let key = try typedKey("g", on: k), f = finger(key)
+        key.touchesBegan([f], with: nil)
+        XCTAssertFalse(cap.isHidden); key.touchesCancelled([f], with: nil)
+        let second = ObjectIdentifier(key)
+        space.press(second, active: true); space.press(ObjectIdentifier(space), active: true)
+        space.press(second, active: false); XCTAssertTrue(space.showsPress)
+        space.press(ObjectIdentifier(space), active: false); XCTAssertFalse(space.showsPress)
     }
 
     func testCharacterPreviewCanBeDisabledAndTypingImpactIsOnePerPress() throws {

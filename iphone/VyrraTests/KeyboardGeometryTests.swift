@@ -124,7 +124,7 @@ final class KeyboardGeometryTests: XCTestCase {
     func testExistingKeyboardPreferencesKeepPreviewAndOptOutOfTypingHaptics() throws {
         let legacy = Data(#"{"size":"large","textSize":"small","hapticsEnabled":true}"#.utf8)
         var prefs = try JSONDecoder().decode(KeyboardAppearancePreferences.self, from:legacy)
-        XCTAssertTrue(prefs.showsCharacterPreview); XCTAssertFalse(prefs.playsTypingHaptics)
+        XCTAssertTrue(prefs.showsCharacterPreview); XCTAssertFalse(prefs.showsControlPreview); XCTAssertFalse(prefs.playsTypingHaptics)
         prefs.typingHapticsEnabled = true; prefs.characterPreviewEnabled = false
         XCTAssertEqual(try JSONDecoder().decode(KeyboardAppearancePreferences.self, from: JSONEncoder().encode(prefs)), prefs)
         XCTAssertTrue(prefs.playsTypingHaptics); XCTAssertFalse(prefs.showsCharacterPreview)
@@ -140,6 +140,22 @@ final class KeyboardGeometryTests: XCTestCase {
         XCTAssertEqual(KeyboardPhoneLayout.profile(width: 874, phone: false, systemMajorVersion: 27), .regular)
         XCTAssertEqual(KeyboardPhoneLayout.landscape.sideInset(width:874, screenWidth:874),79)
         XCTAssertEqual(KeyboardPhoneLayout.landscape.sideInset(width:724, screenWidth:874)+75,79)
+    }
+
+    func testPortraitFaceMetricsPreserveAppleRowPitchAndTheUsableDockBoundary() {
+        let plus = KeyboardPhoneLayout.widePortrait.rows(size: .standard, phone: true, os: 26)
+        XCTAssertEqual(plus.letter, 45); XCTAssertEqual(plus.action, 45)
+        XCTAssertEqual(plus.letter + plus.gap, 56)
+        XCTAssertEqual(plus.rowsHeight + plus.bottom, 218)
+        let pro = KeyboardPhoneLayout.regular.rows(size: .standard, phone: true, os: 27)
+        XCTAssertEqual(pro.letter, 43); XCTAssertEqual(pro.letter + pro.gap, 54)
+        XCTAssertEqual((pro.letter + pro.action)/2 + pro.actionGap, 54)
+        XCTAssertEqual(pro.action + pro.actionFaceRise, 39)
+        XCTAssertEqual(pro.rowsHeight + pro.bottom, 201)
+        for (size, phone, os): (KeyboardSize, Bool, Int) in [(.large, true, 27), (.standard, false, 27), (.standard, true, 18)] {
+            let metrics = KeyboardPhoneLayout.regular.rows(size: size, phone: phone, os: os)
+            XCTAssertEqual(metrics.action, metrics.letter); XCTAssertEqual(metrics.actionFaceRise, 0)
+        }
     }
 
     func testLandscapeRowsMatchTheSystemVersionOnTheSamePhone() {
