@@ -1,5 +1,11 @@
 # iPhone keyboard feel
 
+[Build 38 on the iPhone 15 Plus](iphone-keyboard-build-38.md) includes the filled Delete icon, temporary letter and punctuation slides, and a return to letters after typing an apostrophe. [Watch Apple and Vyrra side by side](evidence/keyboard-feel-38/iphone-15-plus-controls.mp4).
+
+[Build 37 on the iPhone 15 Plus](iphone-keyboard-build-37.md) shows the in-place press and keyboard colors in light and dark. [Watch the recording](evidence/keyboard-feel-37/iphone-15-plus-controls.mp4).
+
+Read the [build 36 control and geometry measurements](iphone-keyboard-build-36.md) and watch the [control presses side by side](evidence/keyboard-feel-36/iphone-control-press-build-36.mp4). Space, Delete, Return and Shift change shade in place by default. The top of every portrait row now aligns on both measured simulators.
+
 Build 34 was compared with Apple’s English (US) keyboard in the same empty UIKit editor. The gesture sequence used a real text view and the installed extension, with no microphone, account or personal typing. [Watch the matched keypress](evidence/iphone-keyboard-comparison.mp4) or [open the still](evidence/iphone-keyboard-comparison.png).
 
 ## Build 35 on iPhone 15 Plus
@@ -35,7 +41,7 @@ Two additional tests passed on a physical iPhone 15 Plus running iOS 26.5.2. The
 | Single G tap, last captured frame still showing the cap after the editor changed | about 30 ms | about 30 ms |
 | Hold E and slide one key, drag Shift to G, drag 123 to the 1 position, tap G | èG1g | èG1g |
 
-The film shows one recorded press per keyboard at its original speed, aligned at the editor’s first visible change and replayed three times. Video timing is quantized to captured frames. It does not measure finger-to-display latency. XCTest reports Apple’s whole touch region and Vyrra’s visible key face as accessibility frames, so their raw frame widths are not directly comparable. Measured on the smaller portrait simulator, the top row sits roughly 10 points higher in Vyrra’s extension. The OS supplies different host margins. Top-row previews stay inside the extension’s allotted area. The voice button remains at left while typing and the listening wave stays centered.
+The film shows one recorded press per keyboard at its original speed, aligned at the editor’s first visible change and replayed three times. Video timing is quantized to captured frames. It does not measure finger-to-display latency. XCTest reports Apple’s whole touch region and Vyrra’s visible key face as accessibility frames, so their raw frame widths are not directly comparable. Before build 36, the top row sat roughly 10 points higher on the smaller portrait simulator. The build 36 measurement is linked above. Top-row previews stay inside the extension’s allotted area. The voice button remains at left while typing and the listening wave stays centered.
 
 [Apple’s custom keyboard documentation](https://developer.apple.com/documentation/uikit/creating-a-custom-keyboard) describes the text proxy and the behaviors an extension supplies. Vyrra uses its own fixed key geometry, accent list and optional tactile feedback. Apple’s QuickPath, predictive corrections, language layouts and Taptic response are not reproduced. Hold the iPhone’s globe key and choose Apple’s keyboard when those features are needed.
 

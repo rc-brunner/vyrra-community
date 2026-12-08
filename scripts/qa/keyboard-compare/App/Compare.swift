@@ -85,6 +85,10 @@ final class CompareEditor: UIViewController, UITextViewDelegate {
     field.autocapitalizationType = .none
     field.accessibilityIdentifier = "blank-editor"
     field.delegate = self
+    if ProcessInfo.processInfo.arguments.contains("--control-sample") {
+      field.text = "small rocks small rocks"
+      field.selectedRange = NSRange(location: (field.text as NSString).length, length: 0)
+    }
     candidate.localDocument.field = field
     let instructions = UILabel()
     instructions.text = "Try a test phrase with each keyboard. Nothing is saved."
@@ -105,6 +109,10 @@ final class CompareEditor: UIViewController, UITextViewDelegate {
     ])
   }
   @objc func changeMode() {
+    // Finish the system keyboard's inline composition before replacing this
+    // test editor's input view. Keep the same insertion point for both modes.
+    field.unmarkText()
+    let selection = field.selectedRange
     if mode.selectedSegmentIndex == 1 {
       addChild(candidate)
       let panel = candidate.view!
@@ -125,7 +133,8 @@ final class CompareEditor: UIViewController, UITextViewDelegate {
       field.inputView = nil
     }
     field.reloadInputViews()
-    field.becomeFirstResponder()
+    if !field.isFirstResponder { field.becomeFirstResponder() }
+    field.selectedRange = selection
     candidate.textDidChange(nil)
   }
   func textViewDidChange(_ textView: UITextView) {

@@ -3,6 +3,31 @@ import UIKit
 @testable import Vyrra
 
 final class KeyboardInputPolicyTests: XCTestCase {
+    func testQuotesRespectWritingFieldsLiteralInputAndMissingContext() {
+        XCTAssertTrue(KeyboardInputPolicy.smartQuotesAllowed(.default, type: .default, enabled: true))
+        for field in [UIKeyboardType.URL, .emailAddress, .asciiCapable, .numberPad] {
+            XCTAssertFalse(KeyboardInputPolicy.smartQuotesAllowed(.default, type: field, enabled: true))
+        }
+        XCTAssertFalse(KeyboardInputPolicy.smartQuotesAllowed(.no, type: .default, enabled: true))
+        XCTAssertFalse(KeyboardInputPolicy.smartQuotesAllowed(.yes, type: .default, enabled: false))
+        XCTAssertEqual(KeyboardInputPolicy.quotation("'", previous: nil, hasContext: false), "'")
+        XCTAssertEqual(KeyboardInputPolicy.quotation("'", previous: nil, hasContext: true), "‘")
+        XCTAssertEqual(KeyboardInputPolicy.quotation("'", previous: "i", hasContext: true), "’")
+        for (c, want): (Character, String) in [(" ", "“"), ("@", "“"), ("—", "“"), ("!", "”"), (":", "”")] {
+            XCTAssertEqual(KeyboardInputPolicy.quotation("\"", previous: c, hasContext: true), want)
+        }
+    }
+
+    func testAcceleratedDeleteRespectsSelectionsNewlinesAndGraphemes() {
+        let context = String(String(repeating: "small rocks ", count: 8).prefix(75))
+        XCTAssertEqual(KeyboardDeleteCadence.deletionCount(before: context, hasSelection: false), 10)
+        XCTAssertEqual(KeyboardDeleteCadence.deletionCount(before: context, hasSelection: true), 1)
+        XCTAssertEqual(KeyboardDeleteCadence.deletionCount(before: nil, hasSelection: false), 1)
+        XCTAssertEqual(KeyboardDeleteCadence.deletionCount(before: "above\nsmall", hasSelection: false), 5)
+        XCTAssertEqual(KeyboardDeleteCadence.deletionCount(before: "above\n", hasSelection: false), 1)
+        XCTAssertEqual(KeyboardDeleteCadence.deletionCount(before: "🙂", hasSelection: false), 1)
+    }
+
     func testSentenceCapitalizationAtStartAndAfterPunctuation() {
         for text in ["", "   ", "Hello. ", "Really? ", "Yes!  ", "Hello\n", "Hello\n  "] {
             XCTAssertTrue(KeyboardInputPolicy.capitalizes(.sentences, before: text, hasText: !text.isEmpty), text)
@@ -57,6 +82,8 @@ final class KeyboardInputPolicyTests: XCTestCase {
         XCTAssertEqual(movement.offset(at: 106), -3)
         XCTAssertEqual(movement.offset(at: 94), -2)
         XCTAssertEqual(movement.offset(at: 100), 1)
+        XCTAssertEqual(movement.offset(at: 55), -9)
+        XCTAssertEqual(movement.offset(at: 100), 9)
     }
 
     func testReturnActionsMatchTheHost() {

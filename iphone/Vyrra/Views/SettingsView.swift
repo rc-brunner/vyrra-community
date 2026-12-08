@@ -1597,6 +1597,13 @@ private struct KeyboardSetupView: View {
                         }
                         .padding(.vertical, 14)
                         Divider()
+                        Toggle("Smart Quotes", isOn: Binding(
+                            get: { keyboardAppearance.usesSmartQuotes },
+                            set: { keyboardAppearance.smartQuotesEnabled = $0 }
+                        ))
+                        .accessibilityHint("Use curly quotes in writing fields. Fields that request straight quotes keep them.")
+                        .padding(.vertical, 12)
+                        Divider()
                         Toggle("Character Preview", isOn: Binding(
                             get: { keyboardAppearance.showsCharacterPreview },
                             set: { keyboardAppearance.characterPreviewEnabled = $0 }
@@ -1604,6 +1611,15 @@ private struct KeyboardSetupView: View {
                         .accessibilityHint("Enlarge a letter while you press it.")
                         .padding(.vertical, 12)
                         Divider()
+                        if keyboardAppearance.showsCharacterPreview {
+                            Toggle("Enlarge Control Keys", isOn: Binding(
+                                get: { keyboardAppearance.showsControlPreview },
+                                set: { keyboardAppearance.controlPreviewEnabled = $0 }
+                            ))
+                            .accessibilityHint("Show a larger symbol above Space, Delete, Return, and the other control keys.")
+                            .padding(.vertical, 12)
+                            Divider()
+                        }
                         Toggle("Typing Haptics", isOn: Binding(
                             get: { keyboardAppearance.typingHapticsEnabled ?? false },
                             set: { keyboardAppearance.typingHapticsEnabled = $0 }

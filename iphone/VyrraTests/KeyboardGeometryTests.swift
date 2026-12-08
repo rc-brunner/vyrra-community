@@ -124,7 +124,9 @@ final class KeyboardGeometryTests: XCTestCase {
     func testExistingKeyboardPreferencesKeepPreviewAndOptOutOfTypingHaptics() throws {
         let legacy = Data(#"{"size":"large","textSize":"small","hapticsEnabled":true}"#.utf8)
         var prefs = try JSONDecoder().decode(KeyboardAppearancePreferences.self, from:legacy)
-        XCTAssertTrue(prefs.showsCharacterPreview); XCTAssertFalse(prefs.playsTypingHaptics)
+        XCTAssertTrue(prefs.showsCharacterPreview); XCTAssertFalse(prefs.showsControlPreview); XCTAssertFalse(prefs.playsTypingHaptics)
+        XCTAssertTrue(prefs.usesSmartQuotes)
+        prefs.smartQuotesEnabled = false; XCTAssertFalse(prefs.usesSmartQuotes)
         prefs.typingHapticsEnabled = true; prefs.characterPreviewEnabled = false
         XCTAssertEqual(try JSONDecoder().decode(KeyboardAppearancePreferences.self, from: JSONEncoder().encode(prefs)), prefs)
         XCTAssertTrue(prefs.playsTypingHaptics); XCTAssertFalse(prefs.showsCharacterPreview)
@@ -140,6 +142,22 @@ final class KeyboardGeometryTests: XCTestCase {
         XCTAssertEqual(KeyboardPhoneLayout.profile(width: 874, phone: false, systemMajorVersion: 27), .regular)
         XCTAssertEqual(KeyboardPhoneLayout.landscape.sideInset(width:874, screenWidth:874),79)
         XCTAssertEqual(KeyboardPhoneLayout.landscape.sideInset(width:724, screenWidth:874)+75,79)
+    }
+
+    func testPortraitFaceMetricsPreserveAppleRowPitchAndTheUsableDockBoundary() {
+        let plus = KeyboardPhoneLayout.widePortrait.rows(size: .standard, phone: true, os: 26)
+        XCTAssertEqual(plus.letter, 45); XCTAssertEqual(plus.action, 45)
+        XCTAssertEqual(plus.letter + plus.gap, 56)
+        XCTAssertEqual(plus.rowsHeight + plus.bottom, 218)
+        let pro = KeyboardPhoneLayout.regular.rows(size: .standard, phone: true, os: 27)
+        XCTAssertEqual(pro.letter, 43); XCTAssertEqual(pro.letter + pro.gap, 54)
+        XCTAssertEqual((pro.letter + pro.action)/2 + pro.actionGap, 54)
+        XCTAssertEqual(pro.action + pro.actionFaceRise, 39)
+        XCTAssertEqual(pro.rowsHeight + pro.bottom, 201)
+        for (size, phone, os): (KeyboardSize, Bool, Int) in [(.large, true, 27), (.standard, false, 27), (.standard, true, 18)] {
+            let metrics = KeyboardPhoneLayout.regular.rows(size: size, phone: phone, os: os)
+            XCTAssertEqual(metrics.action, metrics.letter); XCTAssertEqual(metrics.actionFaceRise, 0)
+        }
     }
 
     func testLandscapeRowsMatchTheSystemVersionOnTheSamePhone() {
@@ -159,6 +177,19 @@ final class KeyboardGeometryTests: XCTestCase {
         for os in [18, 26, 27] {
             XCTAssertEqual(KeyboardPhoneLayout.profile(width: 430, phone: true, systemMajorVersion: os), .widePortrait)
             XCTAssertEqual(KeyboardPhoneLayout.profile(width: 932, phone: false, systemMajorVersion: os), .regular)
+        }
+    }
+
+    func testNumbersAndSymbolsKeepTheSameEdgeControlsAsLetters() {
+        for width: CGFloat in [320, 390, 418] {
+            let area = CGRect(x: 6, y: 0, width: width, height: 45)
+            let letters = KeyboardGeometry.letterControlFrames(in: area)
+            let symbols = KeyboardGeometry.symbolControlFrames(in: area)
+            XCTAssertEqual(symbols.count, 7)
+            XCTAssertEqual(symbols.first, letters.first); XCTAssertEqual(symbols.last, letters.last)
+            XCTAssertEqual(symbols[1].minX, letters[1].minX)
+            XCTAssertEqual(symbols[5].maxX, letters[7].maxX, accuracy: 0.001)
+            assertNoOverlap(symbols)
         }
     }
 

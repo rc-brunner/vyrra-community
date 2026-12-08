@@ -47,6 +47,10 @@ struct KeyboardAppearancePreferences: Codable, Equatable {
     // Optional for compatibility with preferences saved before this setting.
     var hapticsEnabled: Bool? = nil
     var characterPreviewEnabled: Bool? = nil
+    var controlPreviewEnabled: Bool? = nil
+    var showsControlPreview: Bool { showsCharacterPreview && controlPreviewEnabled == true }
+    var smartQuotesEnabled: Bool? = nil
+    var usesSmartQuotes: Bool { smartQuotesEnabled ?? true }
     var typingHapticsEnabled: Bool? = nil
     var showsCharacterPreview: Bool { characterPreviewEnabled ?? true }
     var playsTypingHaptics: Bool { typingHapticsEnabled == true && hapticsEnabled != false }
@@ -82,12 +86,37 @@ enum KeyboardPhoneLayout: Equatable {
     func contentHeight(size: KeyboardSize) -> CGFloat {
         KeyboardGeometry.preferredContentHeight - KeyboardGeometry.keyRowsHeight + rowsHeight(size: size)
     }
+    /// The extension ends above the system keyboard switcher. On the measured
+    /// iOS 27 portrait host its bottom edge is four points above Apple's key face.
+    func rows(size: KeyboardSize, phone: Bool, os: Int) -> KeyboardRowMetrics {
+        let height = keyHeight(size: size), spacing = gap(size: size)
+        guard phone, !isLandscape, size == .standard, os == 26 || os == 27 else {
+            return .init(letter: height, action: height, gap: spacing, actionGap: spacing,
+                         bottom: KeyboardGeometry.bottomInset, actionFaceRise: 0)
+        }
+        let face = height - 1, gap = spacing + 1
+        if os == 27 {
+            // Preserve all four touch centers. Give the action faces four extra
+            // points above their logical frame, inside the gap we own.
+            return .init(letter: face, action: face - 8, gap: gap, actionGap: gap + 4,
+                         bottom: 0, actionFaceRise: 4)
+        }
+        return .init(letter: face, action: face, gap: gap, actionGap: gap, bottom: 5, actionFaceRise: 0)
+    }
     func sideInset(width: CGFloat, screenWidth: CGFloat) -> CGFloat {
         guard isLandscape else { return KeyboardGeometry.horizontalInset }
         // Some keyboard hosts have already inset the entire extension window.
         // The native keyboard's margin is measured from the physical display.
         let display = max(width, screenWidth)
         return max(4, (display * 0.09).rounded() - (display - width) / 2)
+    }
+}
+
+struct KeyboardRowMetrics: Equatable {
+    let letter, action, gap, actionGap, bottom, actionFaceRise: CGFloat
+    var rowsHeight: CGFloat { 3 * letter + action + 2 * gap + actionGap }
+    var contentHeight: CGFloat {
+        KeyboardGeometry.topInset + KeyboardGeometry.commandBarHeight + KeyboardGeometry.sectionGap + rowsHeight + bottom
     }
 }
 
@@ -123,6 +152,16 @@ enum KeyboardGeometry {
         return [CGRect(x: bounds.minX, y: bounds.minY, width: controlWidth, height: bounds.height)]
             + letters
             + [CGRect(x: bounds.maxX - controlWidth, y: last.minY, width: controlWidth, height: bounds.height)]
+    }
+
+    /// The five punctuation faces share the same interior span as the seven
+    /// bottom-row letters. Both page keys line up with Shift and Delete.
+    static func symbolControlFrames(in bounds: CGRect) -> [CGRect] {
+        let letter = letterControlFrames(in: bounds)
+        guard letter.count == 9 else { return [] }
+        let interior = CGRect(x: letter[1].minX, y: bounds.minY,
+                              width: letter[7].maxX - letter[1].minX, height: bounds.height)
+        return [letter[0]] + frames(for: Array(repeating: 1, count: 5), in: interior) + [letter[8]]
     }
 
     /// Each weight counts cells including the following gap. The outside edges

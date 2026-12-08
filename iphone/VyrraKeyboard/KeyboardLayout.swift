@@ -68,14 +68,16 @@ final class KeyboardKeyRowView: UIView {
     private let referenceUnitCount: CGFloat?
     private let rowHeight: CGFloat
     private let letterControls: Bool
+    private let symbolControls: Bool
     private let actionCells: Bool
 
-    init(buttons: [(UIButton, CGFloat)], referenceUnitCount: CGFloat?, height: CGFloat, letterControls: Bool, actionCells: Bool = false) {
+    init(buttons: [(UIButton, CGFloat)], referenceUnitCount: CGFloat?, height: CGFloat, letterControls: Bool, actionCells: Bool = false, symbolControls: Bool = false) {
         weightedButtons = buttons.map { (button: $0.0, weight: $0.1) }
         self.referenceUnitCount = referenceUnitCount
         rowHeight = height
         self.letterControls = letterControls
         self.actionCells = actionCells
+        self.symbolControls = symbolControls
         super.init(frame: .zero)
 
         weightedButtons.forEach { addSubview($0.button) }
@@ -95,7 +97,7 @@ final class KeyboardKeyRowView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        let frames = actionCells ? KeyboardGeometry.actionRowFrames(cells: weightedButtons.map { $0.weight }, in: bounds) : letterControls ? KeyboardGeometry.letterControlFrames(in: bounds) : KeyboardGeometry.frames(
+        let frames = symbolControls ? KeyboardGeometry.symbolControlFrames(in: bounds) : actionCells ? KeyboardGeometry.actionRowFrames(cells: weightedButtons.map { $0.weight }, in: bounds) : letterControls ? KeyboardGeometry.letterControlFrames(in: bounds) : KeyboardGeometry.frames(
             for: weightedButtons.map { $0.weight },
             in: bounds,
             referenceUnitCount: referenceUnitCount
@@ -122,11 +124,73 @@ final class KeyboardKeyRowView: UIView {
     }
 }
 
+/// Highlight the whole face immediately without moving a key or changing its
+/// hit target. A second finger can independently own the same selected face.
+class KeyboardFeedbackButton: UIButton {
+    var kind: KeyKind?
+    var previewText: String?
+    var usesFaceTint: (() -> Bool)?
+    var pressStateChanged: ((Bool) -> Void)?
+    var faceRise: CGFloat = 0
+    var pressedInk: UIColor = .clear { didSet { pressLayer.backgroundColor = pressedInk.cgColor } }
+    private let pressLayer = CALayer()
+    private var pressOwners = Set<ObjectIdentifier>()
+    var showsPress: Bool { !pressOwners.isEmpty }
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        pressLayer.opacity = 0
+        pressLayer.zPosition = 1
+        pressLayer.cornerRadius = KeyboardGeometry.cornerRadius
+        pressLayer.cornerCurve = .continuous
+        layer.addSublayer(pressLayer)
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        pressLayer.frame = CGRect(x: 0, y: -faceRise, width: bounds.width, height: bounds.height + faceRise)
+        CATransaction.commit()
+    }
+    func press(_ owner: ObjectIdentifier, active: Bool, released: Bool = false) {
+        let wasPressed = showsPress
+        if active && isEnabled { pressOwners.insert(owner) } else { pressOwners.remove(owner) }
+        guard showsPress != wasPressed else { return }
+        pressStateChanged?(showsPress)
+        pressLayer.removeAnimation(forKey: "release")
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let tint = usesFaceTint?() ?? true
+        pressLayer.opacity = showsPress && tint ? 1 : 0
+        CATransaction.commit()
+        if tint, !showsPress, released, !UIAccessibility.isReduceMotionEnabled {
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = 1; fade.toValue = 0; fade.duration = KeyboardCharacterPreview.releaseHold
+            fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            pressLayer.add(fade, forKey: "release")
+        }
+    }
+}
+
+/// Keep UIKit's press-and-hold input-mode picker on the globe.
+final class KeyboardGlobeButton: KeyboardFeedbackButton {
+    var previewActivity: ((Bool) -> Void)?
+    override var isHighlighted: Bool {
+        didSet {
+            guard oldValue != isHighlighted else { return }
+            press(ObjectIdentifier(self), active: isHighlighted, released: !isHighlighted)
+            previewActivity?(isHighlighted)
+        }
+    }
+}
+
 /// Keep touch ownership on the original key while letting the finger choose a
 /// neighbor on release. Accessibility activation still uses the normal action.
-final class KeyboardKeyButton: UIButton {
+final class KeyboardKeyButton: KeyboardFeedbackButton {
     enum Behavior { case regular, delete, space }
     var behavior: Behavior = .regular
+    var deleteWordGroup: (() -> Void)?
+    private var didDelete = false
     var neighborAtPoint: ((CGPoint, UIView) -> KeyboardKeyButton?)?
     var touchActivity: ((Bool) -> Void)?
     var typingFeedback: (() -> Void)?
@@ -140,8 +204,7 @@ final class KeyboardKeyButton: UIButton {
     var previewChanged: ((KeyboardKeyButton?, Bool) -> Void)?
     var trackpadActivity: ((Bool) -> Void)?
     private var configurationBeforeTrackpad: UIButton.Configuration?
-    var kind: KeyKind?
-    var previewText: String?
+    weak var feedbackMirror: KeyboardKeyButton?
     private weak var candidate: KeyboardKeyButton?
     private var holdTimer: Timer?
     private var repeatTimer: Timer?
@@ -158,7 +221,15 @@ final class KeyboardKeyButton: UIButton {
         UIDevice.current.playInputClick()
         typingFeedback?()
         if behavior == .delete {
-            sendActions(for: .touchUpInside)
+            didDelete = false
+            let timer = Timer(fire: Date(timeIntervalSinceNow: KeyboardDeleteCadence.firstEdit), interval: 0, repeats: false) { [weak self] _ in
+                guard let self, self.trackingFinger, self.candidate === self else { return }
+                self.performFirstDelete()
+                self.startDeleteRepeat()
+            }
+            holdTimer = timer
+            RunLoop.main.add(timer, forMode: .common)
+            return
         }
         guard behavior != .regular || beginAlternates != nil else { return }
         holdTimer = Timer.scheduledTimer(withTimeInterval: 0.4, repeats: false) { [weak self] _ in
@@ -166,16 +237,10 @@ final class KeyboardKeyButton: UIButton {
             if self.behavior == .regular {
                 guard self.candidate === self else { return }
                 self.showingAlternates = self.beginAlternates?() == true
-            } else if self.behavior == .delete {
-                self.repeatTimer = Timer.scheduledTimer(withTimeInterval: 0.075, repeats: true) { [weak self] _ in
-                    self?.sendActions(for: .touchUpInside)
-                    UIDevice.current.playInputClick()
-                }
-                if let timer = self.repeatTimer { RunLoop.main.add(timer, forMode: .common) }
             } else {
                 self.cursorMovement = KeyboardCursorMovement(origin: self.startPoint.x)
+                self.setCandidate(nil)
                 self.trackpadActivity?(true)
-                self.previewChanged?(nil, false)
             }
         }
         if let timer = holdTimer { RunLoop.main.add(timer, forMode: .common) }
@@ -208,13 +273,18 @@ final class KeyboardKeyButton: UIButton {
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard trackingFinger else { return }
         let point = touches.first?.location(in: self)
+        if behavior == .delete, !didDelete, candidate === self, let point,
+           bounds.insetBy(dx: -20, dy: -20).contains(point) { performFirstDelete() }
         let alternate = showingAlternates ? point.flatMap { selectAlternate?($0) } : nil
         if !showingAlternates, behavior != .delete, cursorMovement == nil, let point {
             setCandidate(neighborAtPoint?(point, self))
         }
-        let chosen = showingAlternates ? (alternate == nil ? nil : self) : candidate
+        // A stationary press still owns the 123 key after its visible mirror changes
+        // to ABC. Resolve through the mirror without flashing ABC in the preview.
+        let target = candidate === self ? (feedbackMirror ?? candidate) : candidate
+        let chosen = showingAlternates ? (alternate == nil ? nil : self) : target
         let shouldInsert = behavior != .delete && cursorMovement == nil
-        finishTracking(released: shouldInsert && chosen != nil && !showingAlternates)
+        finishTracking(released: chosen != nil && cursorMovement == nil && !showingAlternates)
         if finishModifier?(shouldInsert ? chosen : nil) != true {
             if let resolveLetter { resolveLetter(shouldInsert ? chosen : nil, alternate) }
             else if shouldInsert { chosen?.sendActions(for: .touchUpInside) }
@@ -228,6 +298,38 @@ final class KeyboardKeyButton: UIButton {
         _ = finishModifier?(nil)
         resolveLetter?(nil, nil)
         touchActivity?(false)
+    }
+
+    private func performFirstDelete() {
+        guard !didDelete else { return }
+        didDelete = true
+        sendActions(for: .touchUpInside)
+    }
+
+    private func startDeleteRepeat() {
+        var repeats = 0
+        let timer = Timer(fire: Date(timeIntervalSinceNow: KeyboardDeleteCadence.firstRepeat),
+                          interval: KeyboardDeleteCadence.characterInterval, repeats: true) { [weak self] timer in
+            guard let self, self.trackingFinger, self.candidate === self else { timer.invalidate(); return }
+            if repeats == KeyboardDeleteCadence.characterRepeats {
+                timer.invalidate()
+                self.deleteWordGroup?()
+                let words = Timer(fire: Date(timeIntervalSinceNow: KeyboardDeleteCadence.wordInterval),
+                                  interval: KeyboardDeleteCadence.wordInterval, repeats: true) { [weak self] timer in
+                    guard let self, self.trackingFinger, self.candidate === self else { timer.invalidate(); return }
+                    self.deleteWordGroup?()
+                    UIDevice.current.playInputClick()
+                }
+                self.repeatTimer = words
+                RunLoop.main.add(words, forMode: .common)
+            } else {
+                repeats += 1
+                self.sendActions(for: .touchUpInside)
+            }
+            UIDevice.current.playInputClick()
+        }
+        repeatTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
     }
 
     override func accessibilityActivate() -> Bool {
@@ -259,11 +361,15 @@ final class KeyboardKeyButton: UIButton {
     }
 
     private func setCandidate(_ key: KeyboardKeyButton?, released: Bool = false) {
-        guard candidate !== key else { return }
-        candidate?.isHighlighted = false
-        candidate = key
-        key?.isHighlighted = true
-        previewChanged?(key, released)
+        let next = key != nil && key === feedbackMirror ? self : key
+        guard candidate !== next else { return }
+        let owner = ObjectIdentifier(self)
+        candidate?.press(owner, active: false, released: released)
+        candidate?.feedbackMirror?.press(owner, active: false, released: released)
+        candidate = next
+        next?.press(owner, active: true)
+        next?.feedbackMirror?.press(owner, active: true)
+        previewChanged?(next, released)
     }
 
     private func finishTracking(released: Bool = false) {
@@ -296,7 +402,11 @@ final class KeyboardTouchRegion: UIView {
         }
         return controls(in: self).min { lhs, rhs in
             func distance(_ control: UIControl) -> CGFloat {
-                let frame = control.convert(control.bounds, to: self)
+                var face = control.bounds
+                let rise = (control as? KeyboardFeedbackButton)?.faceRise ?? 0
+                face.origin.y -= rise
+                face.size.height += rise
+                let frame = control.convert(face, to: self)
                 let dx = max(frame.minX - point.x, 0, point.x - frame.maxX)
                 let dy = max(frame.minY - point.y, 0, point.y - frame.maxY)
                 return hypot(dx, dy)
@@ -335,8 +445,28 @@ final class KeyboardCharacterPreview: UILabel {
     private var cap = UIBezierPath()
     private var fill = UIColor.clear
     private var glyphRect = CGRect.zero
+    private var controlImage: UIImage?
+
+    func configureControl(title: String, symbol: String?, fill: UIColor, ink: UIColor, fontSize: CGFloat) {
+        self.fill = fill
+        font = .systemFont(ofSize: fontSize, weight: .medium)
+        textColor = ink
+        text = title
+        controlImage = symbol.flatMap { UIImage(systemName: $0, withConfiguration:
+            UIImage.SymbolConfiguration(pointSize: fontSize, weight: .medium)) }?.withTintColor(ink, renderingMode: .alwaysOriginal)
+        cap = UIBezierPath(roundedRect: bounds, cornerRadius: 10)
+        if let size = controlImage?.size {
+            let ratio = min(1, (bounds.width - 10) / size.width, (bounds.height - 8) / size.height)
+            let w = size.width * ratio, h = size.height * ratio
+            glyphRect = CGRect(x: (bounds.width-w)/2, y: (bounds.height-h)/2, width: w, height: h)
+        } else {
+            glyphRect = CGRect(x: 0, y: (bounds.height-font.lineHeight)/2, width: bounds.width, height: ceil(font.lineHeight))
+        }
+        setNeedsDisplay()
+    }
 
     func configure(text: String, key: CGRect, fill: UIColor, ink: UIColor, fontSize: CGFloat) {
+        controlImage = nil
         self.text = text
         self.fill = fill
         textColor = ink
@@ -372,7 +502,7 @@ final class KeyboardCharacterPreview: UILabel {
     override func drawText(in rect: CGRect) {
         fill.setFill()
         cap.fill()
-        super.drawText(in: glyphRect)
+        if let controlImage { controlImage.draw(in: glyphRect) } else { super.drawText(in: glyphRect) }
     }
 }
 
