@@ -1,11 +1,11 @@
 {
-  "version": "0.2.2",
-  "notes": "An idle Vyrra no longer keeps a processor busy: it was re-reading its saved meeting notes every second, one byte at a time. New since 0.2.0: meeting notes are live, words appear while they are spoken, about a second behind the voice, and each sentence is saved when it ends. The speech model now runs on the graphics chip. Fixes notes that only heard your microphone. If macOS is refusing Vyrra your Mac’s audio, Meetings says so in one line and offers Turn on system audio, even when the switch in System Settings already looks on. Pause and Stop stay at the top of the note and on the floating bar. Warnings are one quiet line and the pages say less. Silence and background noise no longer turn into invented lines such as “See you next time”. AI notes are now written when you ask for them, and a switch under Settings, Meetings makes them automatic again.",
-  "pub_date": "2026-12-03T16:53:30Z",
+  "version": "0.2.4",
+  "notes": "A gentler window opening, improved local dictation, and recovery when meeting audio drops.",
+  "pub_date": "2026-12-08T02:13:26Z",
   "platforms": {
     "darwin-aarch64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTRjNtYkRGMVFxSFdmTHBYS3pvUmpjNmUxazJLOFBHUVJjUkpoR3duMGVEQXJSUkgrMXVncFdmemNDWmUzYnFkd3l2TGxoUitUTnA1enZHOVVBVWtsTVBaY2VnWWRWbXdrPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2MzE2ODEwCWZpbGU6VnlycmEtRGVza3RvcC1tYWNPUy1BcHBsZS1TaWxpY29uLmFwcC50YXIuZ3oKMlZ6NlBOTjRGREdtQUJ1TCtjZFN1cE9kWDN5RmZpM2NXZkthOW5jQWR0K0I1c0JOUzA2cGNlRng2UzRicUxtN1ZqeDlvbGx2RkJtQkRFWnU4c1czQ3c9PQo=",
-      "url": "https://github.com/rc-brunner/vyrra-community/releases/download/macos-v0.2.2/Vyrra-Desktop-macOS-Apple-Silicon.app.tar.gz"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTRjNtYkRGMVFxSGNvQVJDSmVISjdQc3dJT0g2M3hubVBESVhGNHQzUk1CczVhaXpTcTk5VnBzUHYxb3F0VER4QUVIY283VzMxcHFNdWp1ZHBhbXBRNW9PcmtuRTlqbWd3PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2Njk2MDA2CWZpbGU6VnlycmEtRGVza3RvcC1tYWNPUy1BcHBsZS1TaWxpY29uLmFwcC50YXIuZ3oKaWNVQnhHNDRhcS81cWVzZUcxQ3EyNGp3ZGhod3hQbWhlamFlQ0V0ZW5NZkZCeWhQVXk2MW1ZN1l3RE9XL3BFK04wK2I0UDZaakcxOEgzWVFYaDRPQ1E9PQo=",
+      "url": "https://github.com/rc-brunner/vyrra-community/releases/download/macos-v0.2.4/Vyrra-Desktop-macOS-Apple-Silicon.app.tar.gz"
     }
   }
 }

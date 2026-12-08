@@ -10,17 +10,21 @@ private final class MeetingAudio: NSObject, SCStreamOutput, SCStreamDelegate {
     var stream: SCStream?
     var failed = false
     var refused = false
+    // The user ended the capture from the macOS menu bar. It is not started again behind their back.
+    var ended = false
     var pcm: [Float] = []
     var phase = 0.0
     var sum = 0.0
     var count = 0
 
-    func start(_ bundle: String) async throws {
+    func start(_ bundle: String, _ again: Bool) async throws {
         let content: SCShareableContent
         do { content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false) } catch {
             // macOS withholds this list from an app it refuses. Count any failure here as a refusal
-            // while macOS reports no access, in case a release reports it with another error.
-            refused = declined(error) || !CGPreflightScreenCaptureAccess()
+            // while macOS reports no access, in case a release reports it with another error. Not
+            // when notes are opening their capture again: what fails then is more likely the
+            // capture service on its way back, and only ScreenCaptureKit's own word is a refusal.
+            refused = declined(error) || (!again && !CGPreflightScreenCaptureAccess())
             throw error
         }
         guard let display = content.displays.first else { throw CocoaError(.fileNoSuchFile) }
@@ -40,7 +44,13 @@ private final class MeetingAudio: NSObject, SCStreamOutput, SCStreamDelegate {
         stream = capture
     }
     private func declined(_ error: Error) -> Bool { (error as? SCStreamError)?.code == .userDeclined }
-    func stream(_ stream: SCStream, didStopWithError error: Error) { lock.lock(); failed = true; lock.unlock() }
+    // macOS ends a capture when its capture service restarts, which it can do in the middle of a call.
+    func stream(_ stream: SCStream, didStopWithError error: Error) {
+        let reason = error as NSError
+        lock.lock(); defer { lock.unlock() }
+        failed = true
+        ended = reason.domain == SCStreamErrorDomain && reason.code == SCStreamError.Code.userStopped.rawValue
+    }
     func stream(_ stream: SCStream, didOutputSampleBuffer sample: CMSampleBuffer, of type: SCStreamOutputType) {
         guard type == .audio, sample.isValid, let description = sample.formatDescription,
               let format = CMAudioFormatDescriptionGetStreamBasicDescription(description)?.pointee else { return }
@@ -48,7 +58,9 @@ private final class MeetingAudio: NSObject, SCStreamOutput, SCStreamDelegate {
         guard !failed else { return }
         guard format.mFormatID == kAudioFormatLinearPCM, format.mFormatFlags & kAudioFormatFlagIsFloat != 0,
               format.mBitsPerChannel == 32, format.mChannelsPerFrame == 1, format.mSampleRate >= 16000,
-              let block = sample.dataBuffer, pcm.count <= 16_000 * 120 else { failed = true; return }
+              let block = sample.dataBuffer else { failed = true; return }
+        // The reader is two minutes behind. What it has no room for is left out; the capture is not broken.
+        guard pcm.count <= 16_000 * 120 else { return }
         let n = sample.numSamples
         var frames = [Float](repeating: 0, count: n)
         let result = frames.withUnsafeMutableBytes { bytes in
@@ -66,11 +78,12 @@ private final class MeetingAudio: NSObject, SCStreamOutput, SCStreamDelegate {
 // A refusal can arrive with no prompt and with the switch in System Settings still on, because macOS
 // keeps the permission against the signature of the copy that first asked for it. Once macOS has
 // listed what can be captured, a later failure counts only if ScreenCaptureKit calls it a refusal.
+// `again` is set when notes that already asked for the capture are opening it once more.
 @_cdecl("vyrra_meeting_audio_open")
-public func openAudio(_ bundle: UnsafePointer<CChar>, _ refused: UnsafeMutablePointer<Bool>) -> UnsafeMutableRawPointer? {
+public func openAudio(_ bundle: UnsafePointer<CChar>, _ again: Bool, _ refused: UnsafeMutablePointer<Bool>) -> UnsafeMutableRawPointer? {
     let id = String(cString: bundle), result = DispatchSemaphore(value: 0), audio = MeetingAudio()
     Task {
-        do { try await audio.start(id) } catch { audio.failed = true }
+        do { try await audio.start(id, again) } catch { audio.failed = true }
         result.signal()
     }
     // The permission dialog belongs to the app. Keep this wait off the UI thread.
@@ -84,7 +97,8 @@ public func openAudio(_ bundle: UnsafePointer<CChar>, _ refused: UnsafeMutablePo
 public func readAudio(_ handle: UnsafeMutableRawPointer, _ dest: UnsafeMutablePointer<Float>, _ capacity: Int32) -> Int32 {
     let source = Unmanaged<MeetingAudio>.fromOpaque(handle).takeUnretainedValue()
     source.lock.lock(); defer { source.lock.unlock() }
-    guard !source.failed else { return -1 }
+    // -1: the capture stopped and can be opened again. -2: the user ended it.
+    guard !source.failed else { return source.ended ? -2 : -1 }
     let n = min(source.pcm.count, Int(capacity)); if n > 0 { source.pcm.withUnsafeBufferPointer { dest.update(from: $0.baseAddress!, count: n) }; source.pcm.removeFirst(n) }
     return Int32(n)
 }

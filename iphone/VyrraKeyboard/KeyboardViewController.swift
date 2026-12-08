@@ -22,7 +22,11 @@ class KeyboardViewController: UIInputViewController {
     private var pollTimer: Timer?
     private var payloadObservation: KeyboardStoreObservation?
     private var keyButtons: [KeyboardKeyButton] = []
-    private let keyPreview = UILabel()
+    private let keyPreview = KeyboardCharacterPreview()
+    private var previewTouches: [(owner: ObjectIdentifier, key: KeyboardKeyButton)] = []
+    private var previewDismissal: DispatchWorkItem?
+    private var previewGeneration = 0
+    private let letterOrder = KeyboardLetterOrder()
     private var activeKeyTouches = 0
     private var isTrackpadActive = false
     private var lastShiftTap: TimeInterval?
@@ -91,7 +95,9 @@ class KeyboardViewController: UIInputViewController {
         stopPolling()
         applySurfaceTransition(animated: false)
         dictationPanel.waveform.activity = .idle
+        letterOrder.reset()
         keyButtons.forEach { $0.cancelTrackingTouch() }
+        clearCharacterPreview()
         dismissGuidance()
         pendingSpaceTap = nil
     }
@@ -178,9 +184,12 @@ class KeyboardViewController: UIInputViewController {
         keyPreview.accessibilityIdentifier = "key-character-preview"
         keyPreview.textAlignment = .center
         keyPreview.font = .systemFont(ofSize: 32)
-        keyPreview.layer.cornerRadius = KeyboardGeometry.cornerRadius
-        keyPreview.layer.cornerCurve = .continuous
-        keyPreview.clipsToBounds = true
+        keyPreview.backgroundColor = .clear
+        keyPreview.isOpaque = false
+        keyPreview.layer.shadowColor = UIColor.black.cgColor
+        keyPreview.layer.shadowOpacity = 0.16
+        keyPreview.layer.shadowRadius = 2
+        keyPreview.layer.shadowOffset = CGSize(width: 0, height: 1)
         view.addSubview(keyPreview)
         rebuildKeyboardRowsIfNeeded(force: true)
         updateColors()
@@ -261,8 +270,9 @@ class KeyboardViewController: UIInputViewController {
         dictationPanel.isUserInteractionEnabled = visible
         dictationPanel.accessibilityElementsHidden = !visible
         if visible {
+            letterOrder.reset()
             keyButtons.forEach { $0.cancelTrackingTouch() }
-            keyPreview.isHidden = true
+            clearCharacterPreview()
             pendingSpaceTap = nil
         }
         applySurfaceTransition(animated: animated)
@@ -301,6 +311,7 @@ class KeyboardViewController: UIInputViewController {
     }
 
     @objc private func reduceMotionChanged() {
+        if previewTouches.isEmpty { clearCharacterPreview() }
         applySurfaceTransition(animated: false)
     }
 
@@ -942,14 +953,25 @@ class KeyboardViewController: UIInputViewController {
                 guard let self else { return nil }
                 let position = source.convert(point, to: self.keyboardShell)
                 guard self.keyboardShell.bounds.insetBy(dx: -6, dy: -8).contains(position) else { return nil }
-                return self.keyButtons.filter { $0.isEnabled }.min { lhs, rhs in
-                    let a = lhs.convert(CGPoint(x: lhs.bounds.midX, y: lhs.bounds.midY), to: self.keyboardShell)
-                    let b = rhs.convert(CGPoint(x: rhs.bounds.midX, y: rhs.bounds.midY), to: self.keyboardShell)
-                    return hypot(a.x - position.x, a.y - position.y) < hypot(b.x - position.x, b.y - position.y)
+                // Use exactly the same physical key surfaces on down, drag and release.
+                // A wide space bar's edge can be closer to a letter's center than its own.
+                let bounds = self.keyboardShell.bounds
+                let inside = CGPoint(x: min(max(position.x, bounds.minX), bounds.maxX - 0.5),
+                                     y: min(max(position.y, bounds.minY), bounds.maxY - 0.5))
+                return self.keyboardShell.hitTest(inside, with: nil) as? KeyboardKeyButton
+            }
+            let owner = ObjectIdentifier(key)
+            let ordersLetters = key.previewText != nil
+            if ordersLetters {
+                key.resolveLetter = { [weak self] chosen in
+                    self?.letterOrder.end(owner, action: chosen.map { target in
+                        { target.sendActions(for: .touchUpInside) }
+                    })
                 }
             }
             key.touchActivity = { [weak self] began in
                 guard let self else { return }
+                if began && ordersLetters { self.letterOrder.begin(owner) }
                 self.activeKeyTouches = max(0, self.activeKeyTouches + (began ? 1 : -1))
                 if !began { self.synchronizeInputTraits() }
             }
@@ -958,7 +980,10 @@ class KeyboardViewController: UIInputViewController {
                 self?.manualShift = false
                 self?.textDocumentProxy.adjustTextPosition(byCharacterOffset: offset)
             }
-            key.previewChanged = { [weak self] key in self?.showPreview(for: key) }
+            key.previewChanged = { [weak self, weak key] candidate, released in
+                guard let key else { return }
+                self?.changeCharacterPreview(owner: key, candidate: candidate, released: released)
+            }
             key.trackpadActivity = { [weak self] active in
                 guard let self else { return }
                 self.isTrackpadActive = active
@@ -969,18 +994,63 @@ class KeyboardViewController: UIInputViewController {
         return button
     }
 
-    private func showPreview(for key: KeyboardKeyButton?) {
-        guard let key, let text = key.previewText, !isTrackpadActive, !UIAccessibility.isVoiceOverRunning else {
-            keyPreview.isHidden = true
+    private func clearCharacterPreview() {
+        previewTouches.removeAll()
+        previewGeneration += 1
+        previewDismissal?.cancel()
+        previewDismissal = nil
+        keyPreview.layer.removeAllAnimations()
+        keyPreview.isHidden = true
+        keyPreview.alpha = 1
+    }
+
+    private func changeCharacterPreview(owner: KeyboardKeyButton, candidate: KeyboardKeyButton?, released: Bool) {
+        let id = ObjectIdentifier(owner)
+        let previous = previewTouches.last?.owner
+        previewTouches.removeAll { $0.owner == id }
+        if let candidate, candidate.previewText != nil {
+            previewTouches.append((id, candidate))
+        } else if previous != id {
+            return
+        }
+
+        previewGeneration += 1
+        let generation = previewGeneration
+        previewDismissal?.cancel()
+        previewDismissal = nil
+        keyPreview.layer.removeAllAnimations()
+        keyPreview.alpha = 1
+        guard !isTrackpadActive, !showsDictationPanel, !UIAccessibility.isVoiceOverRunning else {
+            clearCharacterPreview()
+            return
+        }
+        guard let key = previewTouches.last?.key, let text = key.previewText else {
+            guard released, !UIAccessibility.isReduceMotionEnabled else {
+                keyPreview.isHidden = true
+                return
+            }
+            // Text commits immediately. Keep a very quick tap legible for one short beat.
+            let item = DispatchWorkItem { [weak self] in
+                guard let self, self.previewGeneration == generation else { return }
+                UIView.animate(withDuration: 0.055, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
+                    self.keyPreview.alpha = 0
+                } completion: { [weak self] _ in
+                    guard let self, self.previewGeneration == generation else { return }
+                    self.keyPreview.isHidden = true
+                    self.keyPreview.alpha = 1
+                }
+            }
+            previewDismissal = item
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.035, execute: item)
             return
         }
         let frame = key.convert(key.bounds, to: view)
         let width = max(frame.width + 18, 48)
+        let top = max(0, frame.minY - 52)
         keyPreview.frame = CGRect(x: min(max(frame.midX - width / 2, 2), view.bounds.width - width - 2),
-                                  y: max(0, frame.minY - 48), width: width, height: 48)
-        keyPreview.backgroundColor = palette.key
-        keyPreview.textColor = palette.text
-        keyPreview.text = text
+                                  y: top, width: width, height: frame.minY + 3 - top)
+        keyPreview.configure(text: text, keyWidth: frame.width, stemCenter: frame.midX - keyPreview.frame.minX,
+                             fill: palette.key, ink: palette.text)
         keyPreview.isHidden = false
         view.bringSubviewToFront(keyPreview)
     }

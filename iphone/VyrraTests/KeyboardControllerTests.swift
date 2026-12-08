@@ -174,8 +174,9 @@ final class KeyboardControllerTests: XCTestCase {
         add(attachment)
 
         a.touchesEnded([touch], with: nil)
-        XCTAssertTrue(preview.isHidden)
         XCTAssertEqual(keyboard.host.text, "J")
+        RunLoop.main.run(until: Date().addingTimeInterval(0.18))
+        XCTAssertTrue(preview.isHidden)
     }
 
     func testCharacterPopUpsStayWithinKeyboardAtBothEdgesAndCancelCleanly() throws {
@@ -196,6 +197,56 @@ final class KeyboardControllerTests: XCTestCase {
                 XCTAssertTrue(preview.isHidden)
                 XCTAssertEqual(keyboard.host.text, "")
             }
+        }
+    }
+
+    func testOverlappingThumbsKeepTheHeldPreviewAndCommitEachKeyOnce() throws {
+        for olderFirst in [true, false] {
+            let keyboard = keyboard()
+            func key(_ letter: String) throws -> KeyboardKeyButton {
+                try XCTUnwrap(keys(keyboard).first { $0.accessibilityLabel == letter } as? KeyboardKeyButton)
+            }
+            let a = try key("a"), j = try key("j")
+            let first = KeyboardTestTouch(view: a, point: CGPoint(x: a.bounds.midX, y: a.bounds.midY))
+            let last = KeyboardTestTouch(view: j, point: CGPoint(x: j.bounds.midX, y: j.bounds.midY))
+            let preview = try XCTUnwrap(keyboard.view.subviews.first { $0.accessibilityIdentifier == "key-character-preview" } as? UILabel)
+            a.touchesBegan([first], with: nil)
+            j.touchesBegan([last], with: nil)
+            XCTAssertEqual(preview.text, "J")
+            if olderFirst { a.touchesEnded([first], with: nil) } else { j.touchesEnded([last], with: nil) }
+            XCTAssertFalse(preview.isHidden)
+            XCTAssertEqual(preview.text, olderFirst ? "J" : "A")
+            if olderFirst { j.touchesEnded([last], with: nil) } else { a.touchesEnded([first], with: nil) }
+            XCTAssertEqual(keyboard.host.text.lowercased(), "aj")
+        }
+    }
+
+    func testCancellingOneOverlappingLetterKeepsTheOtherAndDismissalDropsQueuedInput() throws {
+        for switchToPanel in [false, true] {
+            let keyboard = keyboard()
+            let a = try XCTUnwrap(keys(keyboard).first { $0.accessibilityLabel == "a" } as? KeyboardKeyButton)
+            let j = try XCTUnwrap(keys(keyboard).first { $0.accessibilityLabel == "j" } as? KeyboardKeyButton)
+            let t1 = KeyboardTestTouch(view: a, point: CGPoint(x: a.bounds.midX, y: a.bounds.midY))
+            let t2 = KeyboardTestTouch(view: j, point: CGPoint(x: j.bounds.midX, y: j.bounds.midY))
+            a.touchesBegan([t1], with: nil)
+            j.touchesBegan([t2], with: nil)
+            j.touchesEnded([t2], with: nil)
+            XCTAssertEqual(keyboard.host.text, "")
+            if switchToPanel { keyboard.viewWillDisappear(false) } else { a.touchesCancelled([t1], with: nil) }
+            XCTAssertEqual(keyboard.host.text.lowercased(), switchToPanel ? "" : "j")
+        }
+    }
+
+    func testEntireWidthOfSpaceBarInsertsSpaceEvenNearTopCorners() throws {
+        for trailing in [true, false] {
+            let keyboard = keyboard()
+            let space = try XCTUnwrap(keys(keyboard).first { $0.accessibilityLabel == "Space" } as? KeyboardKeyButton)
+            let point = CGPoint(x: trailing ? space.bounds.maxX - 2 : 2, y: 2)
+            let touch = KeyboardTestTouch(view: space, point: point)
+            XCTAssertIdentical(keyboard.view.hitTest(space.convert(point, to: keyboard.view), with: nil), space)
+            space.touchesBegan([touch], with: nil)
+            space.touchesEnded([touch], with: nil)
+            XCTAssertEqual(keyboard.host.text, " ")
         }
     }
 

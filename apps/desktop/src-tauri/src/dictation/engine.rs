@@ -276,7 +276,16 @@ pub fn transcribe(
     audio: &[f32],
     options: &SpeechOptions,
 ) -> Result<String> {
-    transcribe_heard(model, audio, options).map(|(text, _)| text)
+    decode(
+        model,
+        audio,
+        options,
+        SamplingStrategy::BeamSearch {
+            beam_size: 5,
+            patience: -1.0,
+        },
+    )
+    .map(|(text, _)| text)
 }
 
 /// The text, and the language Whisper decoded it in: the one asked for, or the one it detected.
@@ -285,6 +294,21 @@ pub fn transcribe_heard(
     model: &WhisperContext,
     audio: &[f32],
     options: &SpeechOptions,
+) -> Result<(String, Option<&'static str>)> {
+    // Streaming meetings run in bounded slices. Keep their first words responsive.
+    decode(
+        model,
+        audio,
+        options,
+        SamplingStrategy::Greedy { best_of: 1 },
+    )
+}
+
+fn decode(
+    model: &WhisperContext,
+    audio: &[f32],
+    options: &SpeechOptions,
+    strategy: SamplingStrategy,
 ) -> Result<(String, Option<&'static str>)> {
     // Before anything else: the check below already reads a table whisper.cpp keeps.
     let turn = whisper();
@@ -297,7 +321,7 @@ pub fn transcribe_heard(
     {
         return Err("No speech was detected.");
     }
-    let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
+    let mut params = FullParams::new(strategy);
     params.set_n_threads(
         std::thread::available_parallelism().map_or(2, |v| v.get().clamp(1, 6)) as i32,
     );
@@ -357,6 +381,79 @@ pub fn transcribe_heard(
         .find(|s| spoken_phrase(&s.phrase) == phrase)
         .map_or_else(|| text.to_owned(), |s| s.text.clone());
     Ok((text, language))
+}
+
+/// Compare both production decode paths on the same labeled, local WAV files.
+/// Inputs are opt-in test fixtures. Only aggregate edit counts and durations are printed.
+#[cfg(test)]
+#[test]
+#[ignore = "requires VYRRA_TEST_MODEL and VYRRA_TEST_CORPUS (absolute WAV path, tab, reference per line)"]
+fn paired_local_speech_accuracy() {
+    use std::time::Instant;
+    fn words(input: &str) -> Vec<String> {
+        input
+            .to_lowercase()
+            .replace('’', "'")
+            .split(|c: char| !c.is_alphanumeric() && c != '\'')
+            .map(|s| s.trim_matches('\''))
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect()
+    }
+    fn edits(a: &[String], b: &[String]) -> usize {
+        let mut row: Vec<_> = (0..=b.len()).collect();
+        for (i, x) in a.iter().enumerate() {
+            let mut diagonal = row[0];
+            row[0] = i + 1;
+            for (j, y) in b.iter().enumerate() {
+                let deletion = row[j + 1];
+                row[j + 1] = (diagonal + usize::from(x != y))
+                    .min(deletion + 1)
+                    .min(row[j] + 1);
+                diagonal = deletion;
+            }
+        }
+        row[b.len()]
+    }
+    let file = std::env::var("VYRRA_TEST_MODEL").unwrap();
+    let id = std::env::var("VYRRA_TEST_MODEL_ID").unwrap_or_else(|_| "base".into());
+    let ctx = load_model(
+        super::catalog::find(&id).unwrap(),
+        Path::new(&file),
+        |_, _| Ok(()),
+    )
+    .unwrap();
+    let corpus = fs::read_to_string(std::env::var("VYRRA_TEST_CORPUS").unwrap()).unwrap();
+    let mut errors = [0; 2];
+    let mut wall = [Duration::ZERO; 2];
+    let (mut count, mut refs) = (0, 0);
+    for line in corpus.lines() {
+        let (path, reference) = line.split_once('\t').unwrap();
+        let truth = words(reference);
+        let audio = super::audio::read_wav(Path::new(path)).unwrap();
+        for i in [count % 2, 1 - count % 2] {
+            let start = Instant::now();
+            let options = SpeechOptions::default();
+            let result = if i == 0 {
+                transcribe_heard(&ctx, &audio, &options).map(|r| r.0)
+            } else {
+                transcribe(&ctx, &audio, &options)
+            };
+            wall[i] += start.elapsed();
+            let out = match result {
+                Ok(s) => s,
+                Err("No speech was detected.") => String::new(),
+                Err(error) => panic!("{error}"),
+            };
+            errors[i] += edits(&truth, &words(&out));
+        }
+        refs += truth.len();
+        count += 1;
+    }
+    assert!(refs > 0 && count > 0);
+    println!(
+        "Paired corpus: {count} clips, {refs} reference words; greedy/beam errors {errors:?}, elapsed {wall:?}"
+    );
 }
 
 #[cfg(test)]

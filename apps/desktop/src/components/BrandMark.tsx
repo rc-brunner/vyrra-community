@@ -6,7 +6,7 @@ export function BrandMark({ compact = false }: { compact?: boolean }) {
       <img
         src={vyrraIcon}
         alt=""
-        className="size-9 shrink-0 rounded-xl border border-line object-cover"
+        className="workspace-brand-mark size-9 shrink-0 rounded-xl border border-line object-cover"
       />
       {!compact && (
         <span className="min-w-0">
