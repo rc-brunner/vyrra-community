@@ -374,6 +374,19 @@ final class KeyboardControllerTests: XCTestCase {
         }
     }
 
+    func testModernDarkPaletteAndTheLetterPreviewHaveOnePressedFace() throws {
+        guard #available(iOS 26.0, *) else { return }
+        let palette = KeyboardPalette(style: .dark)
+        var level: CGFloat = 0
+        XCTAssertTrue(palette.key.getWhite(&level, alpha: nil)); XCTAssertEqual(level, 61.0/255, accuracy: 0.001)
+        XCTAssertTrue(palette.background.getWhite(&level, alpha: nil)); XCTAssertEqual(level, 23.0/255, accuracy: 0.001)
+        let k = keyboard(), a = try typedKey("a", on: k), space = try typedKey("Space", on: k)
+        XCTAssertEqual(a.usesFaceTint?(), false); XCTAssertTrue(space.usesFaceTint?() ?? true)
+        var prefs = KeyboardAppearancePreferences(); prefs.characterPreviewEnabled = false
+        k.testAppearance = prefs; k.reloadPayload()
+        XCTAssertEqual(a.usesFaceTint?(), true)
+    }
+
     func testControlsHighlightTheWholeFaceAndEnlargeThePressedSymbol() throws {
         for (label, expected) in [("Space", "␣"), ("Delete", "⌫"), ("Return", "↵"),
                                   ("Shift", "⇧"), ("Numbers", "123"), ("Search", "search")] {

@@ -127,6 +127,7 @@ final class KeyboardKeyRowView: UIView {
 class KeyboardFeedbackButton: UIButton {
     var kind: KeyKind?
     var previewText: String?
+    var usesFaceTint: (() -> Bool)?
     var faceRise: CGFloat = 0
     var pressedInk: UIColor = .clear { didSet { pressLayer.backgroundColor = pressedInk.cgColor } }
     private let pressLayer = CALayer()
@@ -155,9 +156,10 @@ class KeyboardFeedbackButton: UIButton {
         pressLayer.removeAnimation(forKey: "release")
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        pressLayer.opacity = showsPress ? 1 : 0
+        let tint = usesFaceTint?() ?? true
+        pressLayer.opacity = showsPress && tint ? 1 : 0
         CATransaction.commit()
-        if !showsPress, released, !UIAccessibility.isReduceMotionEnabled {
+        if tint, !showsPress, released, !UIAccessibility.isReduceMotionEnabled {
             let fade = CABasicAnimation(keyPath: "opacity")
             fade.fromValue = 1; fade.toValue = 0; fade.duration = KeyboardCharacterPreview.releaseHold
             fade.timingFunction = CAMediaTimingFunction(name: .easeOut)

@@ -23,3 +23,5 @@ xcrun xcresulttool export attachments --path Typing.xcresult --output-path portr
 python3 verify-portrait.py portrait-shots --profile 15-plus-26
 # For an iPhone 17 Pro running iOS 27 use --profile 17-pro-27.
 ```
+
+Build 37 also verifies resting face and tray pixels plus Shift, Delete, Return and 123 ink bounds on the 15 Plus. Add `--theme dark` for dark captures. Use `--geometry-only` to read earlier builds without applying the color and icon checks.

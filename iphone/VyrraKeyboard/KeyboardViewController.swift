@@ -1025,7 +1025,7 @@ class KeyboardViewController: UIInputViewController {
         let isGlobe: Bool = { if case .globe = spec.kind { return true }; return false }()
         let button: KeyboardFeedbackButton = isGlobe ? KeyboardGlobeButton(type: .custom) : KeyboardKeyButton(type: .custom)
         button.faceRise = faceRise
-        button.pressedInk = colorStyle == .dark ? UIColor(white: 1, alpha: 0.25) : UIColor(red: 0, green: 0, blue: 0.05, alpha: 0.227)
+        button.pressedInk = colorStyle == .dark ? UIColor(white: 1, alpha: 0.33) : UIColor(red: 0, green: 0, blue: 0.05, alpha: 0.227)
         var configuration = UIButton.Configuration.filled()
         configuration.cornerStyle = .fixed
         configuration.background.backgroundInsets.top = -faceRise
@@ -1088,7 +1088,14 @@ class KeyboardViewController: UIInputViewController {
                 guard let self, self.appearance.playsTypingHaptics, !UIAccessibility.isVoiceOverRunning else { return }
                 self.playTypingImpact()
             }
-            if case .text = spec.kind { key.previewText = title }
+            if case .text = spec.kind {
+                key.previewText = title
+                // The enlarged letter is already the pressed face. Avoid a gray
+                // flash before or after its cap on fast taps.
+                key.usesFaceTint = { [weak self] in
+                    self?.appearance.showsCharacterPreview != true || UIAccessibility.isVoiceOverRunning
+                }
+            }
             if case .delete = spec.kind {
                 key.behavior = .delete
                 key.deleteWordGroup = { [weak self] in
@@ -1323,16 +1330,20 @@ class KeyboardViewController: UIInputViewController {
     }
 
     private func fontSize(for kind: KeyKind) -> CGFloat {
+        let standardPortrait = Self.systemMajorVersion >= 26 && traitCollection.userInterfaceIdiom == .phone
+            && !layoutProfile.isLandscape && appearance.size == .standard
         switch kind {
         case .text:
             return layoutProfile.isLandscape ? 20 : (keyboardMode == .letters ? 23 : 22)
         case .space:
             return 16
         case .modeSwitch:
-            return 17
+            return standardPortrait ? 18 : 17
         case .return:
-            return 16
-        case .shift, .delete, .globe:
+            return standardPortrait && KeyboardInputPolicy.returnTitle(textDocumentProxy.returnKeyType ?? .default) == nil ? 15 : 16
+        case .shift, .delete:
+            return standardPortrait ? 15 : (layoutProfile.isLandscape ? 16 : 18)
+        case .globe:
             return layoutProfile.isLandscape ? 16 : 18
         }
     }
