@@ -4,11 +4,13 @@ Build 34 was compared with Apple’s English (US) keyboard in the same empty UIK
 
 ## Build 35 on iPhone 15 Plus
 
-The iPhone 15 Plus changes its landscape key spacing between system versions. In default size, build 35 puts the rows 35.25 points apart on iOS 26 and 40 points apart on iOS 27. Portrait spacing remains 56 points on that phone. The keypress motion from build 34 is unchanged.
+The iPhone 15 Plus changes its landscape key spacing between system versions. In default size, build 35 puts the rows 35.25 points apart on iOS 26 and 40 points apart on iOS 27. Portrait spacing remains 56 points on that phone. The keypress motion from build 34 is unchanged. [Watch a letter press in build 35 alongside Apple’s](evidence/iphone-build-35-keypress.mp4).
 
 A blank UIKit editor compared the installed extension with Apple’s US English keyboard. All three row intervals passed the paired comparison in portrait and landscape on the iPhone 15 Plus at iOS 26.5 and 27.0, and on the iPhone 17 Pro and Pro Max at iOS 26.4. The test allows 0.75 points for independent pixel rounding. On the iPhone 15 Plus at iOS 26.5 in landscape, the visible top and bottom of each of the four rows also lined up to the same screen pixel. The portrait key faces on that device were about one point taller in Vyrra.
 
 [Compare the two keyboards in landscape](evidence/iphone-15-plus-landscape.png). The capture uses the same screen coordinates and scale for both. The app test suites passed 153 XCTest cases and 41 Swift Testing cases on each iPhone 15 Plus simulator. The separate host tests also check accent selection, Shift and number drags, ordinary typing and cancellation. These are simulator results.
+
+Two additional tests passed on a physical iPhone 15 Plus running iOS 26.5.2. The first typed across switches between Apple and Vyrra and verified the editor contained “aasdg”. The second entered “èG1g” independently in each mode using an accent hold, Shift drag, number drag and tap. The device used the isolated comparison app with Vyrra’s production key views and a private blank field. The installed keyboard extension was exercised separately on simulators. These checks verify input and gestures. They do not measure finger-to-display latency or the subjective feel of haptics.
 
 ## What happens under your finger
 
