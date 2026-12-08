@@ -49,6 +49,8 @@ struct KeyboardAppearancePreferences: Codable, Equatable {
     var characterPreviewEnabled: Bool? = nil
     var controlPreviewEnabled: Bool? = nil
     var showsControlPreview: Bool { showsCharacterPreview && controlPreviewEnabled == true }
+    var smartQuotesEnabled: Bool? = nil
+    var usesSmartQuotes: Bool { smartQuotesEnabled ?? true }
     var typingHapticsEnabled: Bool? = nil
     var showsCharacterPreview: Bool { characterPreviewEnabled ?? true }
     var playsTypingHaptics: Bool { typingHapticsEnabled == true && hapticsEnabled != false }
@@ -150,6 +152,16 @@ enum KeyboardGeometry {
         return [CGRect(x: bounds.minX, y: bounds.minY, width: controlWidth, height: bounds.height)]
             + letters
             + [CGRect(x: bounds.maxX - controlWidth, y: last.minY, width: controlWidth, height: bounds.height)]
+    }
+
+    /// The five punctuation faces share the same interior span as the seven
+    /// bottom-row letters. Both page keys line up with Shift and Delete.
+    static func symbolControlFrames(in bounds: CGRect) -> [CGRect] {
+        let letter = letterControlFrames(in: bounds)
+        guard letter.count == 9 else { return [] }
+        let interior = CGRect(x: letter[1].minX, y: bounds.minY,
+                              width: letter[7].maxX - letter[1].minX, height: bounds.height)
+        return [letter[0]] + frames(for: Array(repeating: 1, count: 5), in: interior) + [letter[8]]
     }
 
     /// Each weight counts cells including the following gap. The outside edges

@@ -3,6 +3,21 @@ import UIKit
 @testable import Vyrra
 
 final class KeyboardInputPolicyTests: XCTestCase {
+    func testQuotesRespectWritingFieldsLiteralInputAndMissingContext() {
+        XCTAssertTrue(KeyboardInputPolicy.smartQuotesAllowed(.default, type: .default, enabled: true))
+        for field in [UIKeyboardType.URL, .emailAddress, .asciiCapable, .numberPad] {
+            XCTAssertFalse(KeyboardInputPolicy.smartQuotesAllowed(.default, type: field, enabled: true))
+        }
+        XCTAssertFalse(KeyboardInputPolicy.smartQuotesAllowed(.no, type: .default, enabled: true))
+        XCTAssertFalse(KeyboardInputPolicy.smartQuotesAllowed(.yes, type: .default, enabled: false))
+        XCTAssertEqual(KeyboardInputPolicy.quotation("'", previous: nil, hasContext: false), "'")
+        XCTAssertEqual(KeyboardInputPolicy.quotation("'", previous: nil, hasContext: true), "‘")
+        XCTAssertEqual(KeyboardInputPolicy.quotation("'", previous: "i", hasContext: true), "’")
+        for (c, want): (Character, String) in [(" ", "“"), ("@", "“"), ("—", "“"), ("!", "”"), (":", "”")] {
+            XCTAssertEqual(KeyboardInputPolicy.quotation("\"", previous: c, hasContext: true), want)
+        }
+    }
+
     func testAcceleratedDeleteRespectsSelectionsNewlinesAndGraphemes() {
         let context = String(String(repeating: "small rocks ", count: 8).prefix(75))
         XCTAssertEqual(KeyboardDeleteCadence.deletionCount(before: context, hasSelection: false), 10)

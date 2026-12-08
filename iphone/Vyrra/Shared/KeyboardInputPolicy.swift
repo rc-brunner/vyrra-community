@@ -21,6 +21,26 @@ enum KeyboardInputPolicy {
         return lastContent.isNewline || ".!?".contains(lastContent)
     }
 
+    static func smartQuotesAllowed(_ trait: UITextSmartQuotesType, type: UIKeyboardType, enabled: Bool) -> Bool {
+        guard enabled, trait != .no else { return false }
+        if trait == .yes { return true }
+        switch type {
+        case .default, .twitter, .webSearch: return true
+        default: return false
+        }
+    }
+
+    /// The English keyboard decides the direction of each quote from the
+    /// preceding character. Hidden nonempty context is left unchanged.
+    static func quotation(_ key: String, previous: Character?, hasContext: Bool) -> String {
+        guard hasContext, key == "'" || key == "\"" else { return key }
+        let opens = previous.map { c in
+            c.isWhitespace || "([{<@“‘—–".contains(c)
+        } ?? true
+        if key == "'" { return opens ? "‘" : "’" }
+        return opens ? "“" : "”"
+    }
+
     static func returnTitle(_ type: UIReturnKeyType) -> String? {
         switch type {
         case .go: "go"

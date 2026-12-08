@@ -25,3 +25,7 @@ python3 verify-portrait.py portrait-shots --profile 15-plus-26
 ```
 
 Build 37 also verifies resting face and tray pixels plus Shift, Delete, Return and 123 ink bounds on the 15 Plus. Add `--theme dark` for dark captures. Use `--geometry-only` to read earlier builds without applying the color and icon checks.
+
+## Number, punctuation and quotation keys
+
+On the iPhone 15 Plus portrait simulator, `SymbolInventory` taps all 50 character positions on the two symbol pages in the same editor with Apple and Vyrra. It compares both the inserted text and the page after release. `ControlPages` checks temporary page switches with a drag and attaches screenshots of the two layouts. `QuoteContexts` checks 15 writing contexts, including a contraction, an empty field, explicit straight quotes, and a URL field. All input is synthetic.

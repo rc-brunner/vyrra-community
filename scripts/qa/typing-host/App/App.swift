@@ -49,6 +49,13 @@ final class Editor: UIViewController, UITextViewDelegate {
     view.backgroundColor = .systemBackground
     field.translatesAutoresizingMaskIntoConstraints = false
     field.accessibilityIdentifier = "blank-editor"
+    let args = ProcessInfo.processInfo.arguments
+    if let i = args.firstIndex(of: "--sample"), i + 1 < args.count {
+      field.text = args[i+1]
+      if args.contains("--straight") { field.smartQuotesType = .no; field.smartDashesType = .no }
+      if args.contains("--url") { field.keyboardType = .URL }
+      field.selectedRange = NSRange(location: (field.text as NSString).length, length: 0)
+    }
     field.autocorrectionType = .no
     field.autocapitalizationType = .none
     field.font = .systemFont(ofSize: 21)

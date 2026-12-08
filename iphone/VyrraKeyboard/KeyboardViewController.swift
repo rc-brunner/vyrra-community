@@ -31,11 +31,12 @@ class KeyboardViewController: UIInputViewController {
     private weak var alternateOwner: KeyboardKeyButton?
     private weak var heldShift: KeyboardKeyButton?
     private var usedShift = false
-    private weak var heldNumberPage: KeyboardKeyButton?
-    private var numberOverlay: KeyboardTouchRegion?
-    private var savedLetterButtons: [KeyboardKeyButton] = []
-    private var usedNumberPage = false
-    private var leaveNumberPage: KeyboardMode?
+    private weak var heldPageKey: KeyboardKeyButton?
+    private var pageOverlay: KeyboardTouchRegion?
+    private var previousPageButtons: [KeyboardKeyButton] = []
+    private var sourcePage: KeyboardMode?
+    private var usedPageChord = false
+    private var pageAfterRelease: KeyboardMode?
     private var activeKeyTouches = 0
     private var resettingTouches = false
     private var lastColorStyle: UIUserInterfaceStyle?
@@ -836,7 +837,7 @@ class KeyboardViewController: UIInputViewController {
     }
 
     private func rebuildKeyboardRowsIfNeeded(force: Bool = false) {
-        guard activeKeyTouches == 0, numberOverlay == nil else { return }
+        guard activeKeyTouches == 0, pageOverlay == nil else { return }
         let signature = "\(keyboardMode)-\(inputType.rawValue)-\(showsInputModeSwitchKey)-\(traitCollection.userInterfaceStyle)-\(textDocumentProxy.keyboardAppearance?.rawValue ?? 0)-\(textDocumentProxy.returnKeyType?.rawValue ?? 0)-\(appearance.size)-\(appearance.textSize)-\(layoutProfile)"
         guard force || signature != lastRenderedKeyboardSignature else {
             refreshKeyFaces()
@@ -865,7 +866,7 @@ class KeyboardViewController: UIInputViewController {
         UIView.performWithoutAnimation {
             for key in keyButtons {
                 switch key.kind {
-                case .text(let raw) where changesCase:
+                case .text(let raw) where changesCase || raw == "'" || raw == "\"":
                     let title = keyTitle(for: raw)
                     key.previewText = title
                     if !isTrackpadActive && key.configuration?.title != title { key.configuration?.title = title }
@@ -883,33 +884,45 @@ class KeyboardViewController: UIInputViewController {
 
     private var displayShiftState: KeyboardShiftState { heldShift != nil && shiftState != .locked ? .upper : shiftState }
 
-    /// The 123 touch remains on its original UIButton while the number page
-    /// appears above it. UIKit can then deliver a drag, a chord or a cancellation.
-    private func showHeldNumberPage(from owner: KeyboardKeyButton) {
-        guard numberOverlay == nil, keyboardMode == .letters else { return }
-        heldNumberPage = owner; usedNumberPage = false; leaveNumberPage = nil
+    /// Keep UIKit touch ownership on the original page key. The newly visible
+    /// page then answers a drag or a second finger without dropping either touch.
+    private func showHeldPage(from owner: KeyboardKeyButton, title: String) {
+        guard pageOverlay == nil else { return }
+        let target: KeyboardMode, mirror: String
+        switch (keyboardMode, title) {
+        case (.letters, "123"): (target, mirror) = (.symbols, "ABC")
+        case (.symbols, "ABC"), (.alternateSymbols, "ABC"): (target, mirror) = (.letters, "123")
+        case (.symbols, "#+="): (target, mirror) = (.alternateSymbols, "123")
+        // On the alternate-symbol page the native 123 commits on release.
+        // Sliding from it still chooses the character currently shown.
+        default: return
+        }
+        sourcePage = keyboardMode
+        heldPageKey = owner; usedPageChord = false; pageAfterRelease = nil
         let overlay = KeyboardTouchRegion(frame: keyboardShell.bounds)
         overlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         overlay.backgroundColor = palette.background
         let stack = UIStackView(frame: overlay.bounds)
         stack.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         stack.axis = .vertical; stack.spacing = keyboardStack.spacing
-        savedLetterButtons = keyButtons; keyButtons = []
-        keyboardMode = .symbols; numberOverlay = overlay
+        previousPageButtons = keyButtons; keyButtons = []
+        keyboardMode = target; pageOverlay = overlay
         populateRows(in: stack)
         overlay.addSubview(stack); keyboardShell.addSubview(overlay)
         keyboardStack.accessibilityElementsHidden = true
         overlay.layoutIfNeeded(); stack.layoutIfNeeded()
-        owner.feedbackMirror = keyButtons.first { if case .modeSwitch("ABC") = $0.kind { return true }; return false }
+        owner.feedbackMirror = keyButtons.first {
+            if case .modeSwitch(let title) = $0.kind { return title == mirror }; return false
+        }
     }
 
-    private func finishNumberPageIfPossible() {
-        guard activeKeyTouches == 0, let mode = leaveNumberPage, let overlay = numberOverlay else { return }
-        heldNumberPage?.feedbackMirror = nil
+    private func finishPageIfPossible() {
+        guard activeKeyTouches == 0, let mode = pageAfterRelease, let overlay = pageOverlay else { return }
+        heldPageKey?.feedbackMirror = nil
         overlay.removeFromSuperview()
         keyboardStack.accessibilityElementsHidden = false
-        keyButtons = savedLetterButtons; savedLetterButtons = []
-        numberOverlay = nil; heldNumberPage = nil; leaveNumberPage = nil
+        keyButtons = previousPageButtons; previousPageButtons = []
+        pageOverlay = nil; heldPageKey = nil; pageAfterRelease = nil; sourcePage = nil
         keyboardMode = mode
         rebuildKeyboardRowsIfNeeded()
     }
@@ -1017,7 +1030,9 @@ class KeyboardViewController: UIInputViewController {
             referenceUnitCount: rowSpec.referenceUnitCount,
             height: action ? rowMetrics.action : rowMetrics.letter,
             letterControls: rowSpec.letterControls,
-            actionCells: action
+            actionCells: action,
+            symbolControls: traitCollection.userInterfaceIdiom == .phone && appearance.size == .standard
+                && !layoutProfile.isLandscape && rowSpec.keys.count == 7 && keyboardMode != .letters
         )
     }
 
@@ -1062,9 +1077,12 @@ class KeyboardViewController: UIInputViewController {
             configuration.baseBackgroundColor = palette.control
         }
         configuration.title = title
+        let compactSymbolLabel = title == "#+=" && !layoutProfile.isLandscape && appearance.size == .standard
+            && traitCollection.userInterfaceIdiom == .phone && Self.systemMajorVersion >= 26
         configuration.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
             var outgoing = incoming
-            outgoing.font = UIFont.systemFont(ofSize: keyFontSize, weight: .regular)
+            outgoing.font = UIFont.systemFont(ofSize: keyFontSize, weight: compactSymbolLabel ? .semibold : .regular)
+            if compactSymbolLabel { outgoing[AttributeScopes.UIKitAttributes.KernAttribute.self] = 1.2 }
             return outgoing
         }
         button.configuration = configuration
@@ -1096,8 +1114,19 @@ class KeyboardViewController: UIInputViewController {
                     self?.appearance.showsCharacterPreview != true || UIAccessibility.isVoiceOverRunning
                 }
             }
+            if case .modeSwitch = spec.kind {
+                // On a page switch the changed layout is the pressed feedback.
+                let changesOnRelease: Bool
+                if case .modeSwitch("123") = spec.kind { changesOnRelease = keyboardMode == .alternateSymbols }
+                else { changesOnRelease = false }
+                key.usesFaceTint = { changesOnRelease }
+            }
             if case .delete = spec.kind {
                 key.behavior = .delete
+                let outline = configuration.image, filled = UIImage(systemName: "delete.left.fill")
+                key.pressStateChanged = { [weak key] pressed in
+                    UIView.performWithoutAnimation { key?.configuration?.image = pressed ? filled : outline }
+                }
                 key.deleteWordGroup = { [weak self] in
                     guard let self, !self.showsDictationPanel, !self.isTrackpadActive else { return }
                     let document = self.textDocumentProxy
@@ -1177,14 +1206,14 @@ class KeyboardViewController: UIInputViewController {
                     if case .text = spec.kind {
                         uppercaseAtDown = self.heldShift != nil
                         if uppercaseAtDown { self.usedShift = true }
-                        if self.heldNumberPage != nil { self.usedNumberPage = true }
+                        if self.heldPageKey != nil { self.usedPageChord = true }
                     }
                     if case .shift = spec.kind {
                         self.heldShift = key; self.usedShift = false; self.refreshKeyFaces()
                     }
-                    if case .modeSwitch("123") = spec.kind { self.showHeldNumberPage(from: key) }
+                    if case .modeSwitch(let title) = spec.kind { self.showHeldPage(from: key, title: title) }
                 } else {
-                    self.finishNumberPageIfPossible()
+                    self.finishPageIfPossible()
                     self.synchronizeInputTraits()
                 }
             }
@@ -1199,13 +1228,12 @@ class KeyboardViewController: UIInputViewController {
                     return true
                 }
             }
-            if case .modeSwitch("123") = spec.kind {
+            if case .modeSwitch = spec.kind {
                 key.finishModifier = { [weak self, weak key] chosen in
-                    guard let self, let key, self.heldNumberPage === key else { return false }
+                    guard let self, let key, self.heldPageKey === key, let origin = self.sourcePage else { return false }
                     if case .text(let value) = chosen?.kind { self.handleKey(.text(value)) }
-                    let latched: Bool
-                    if case .modeSwitch("ABC") = chosen?.kind { latched = !self.usedNumberPage } else { latched = false }
-                    self.leaveNumberPage = latched ? .symbols : .letters
+                    let latched = chosen != nil && chosen === key.feedbackMirror && !self.usedPageChord
+                    self.pageAfterRelease = latched ? self.keyboardMode : origin
                     return true
                 }
             }
@@ -1232,9 +1260,9 @@ class KeyboardViewController: UIInputViewController {
         guard !resettingTouches else { return }
         resettingTouches = true
         letterOrder.reset()
-        (keyButtons + savedLetterButtons).forEach { $0.cancelTrackingTouch() }
+        (keyButtons + previousPageButtons).forEach { $0.cancelTrackingTouch() }
         heldShift = nil; usedShift = false
-        if numberOverlay != nil { leaveNumberPage = .letters; finishNumberPageIfPossible() }
+        if pageOverlay != nil { pageAfterRelease = sourcePage ?? .letters; finishPageIfPossible() }
         alternateOwner = nil; alternateStrip.dismiss()
         clearCharacterPreview()
         resettingTouches = false
@@ -1337,7 +1365,9 @@ class KeyboardViewController: UIInputViewController {
             return layoutProfile.isLandscape ? 20 : (keyboardMode == .letters ? 23 : 22)
         case .space:
             return 16
-        case .modeSwitch:
+        case .modeSwitch(let title):
+            if standardPortrait && title == "#+=" { return 11 }
+            if standardPortrait && title == "123" && keyboardMode == .alternateSymbols { return 15.5 }
             return standardPortrait ? 18 : 17
         case .return:
             return standardPortrait && KeyboardInputPolicy.returnTitle(textDocumentProxy.returnKeyType ?? .default) == nil ? 15 : 16
@@ -1348,7 +1378,15 @@ class KeyboardViewController: UIInputViewController {
         }
     }
 
+    private var smartQuotesInField: Bool {
+        KeyboardInputPolicy.smartQuotesAllowed(textDocumentProxy.smartQuotesType ?? .default,
+                                               type: inputType, enabled: appearance.usesSmartQuotes)
+    }
+
     private func keyTitle(for value: String) -> String {
+        if keyboardMode != .letters, (value == "'" || value == "\""), smartQuotesInField {
+            return value == "'" ? "′" : "″"
+        }
         guard keyboardMode == .letters else { return value }
         return displayShiftState.isUpper ? value.uppercased() : value
     }
@@ -1426,8 +1464,17 @@ class KeyboardViewController: UIInputViewController {
         switch kind {
         case .text(let value):
             pendingSpaceTap = nil
-            let output = keyboardMode == .letters && (uppercase || displayShiftState.isUpper) ? value.uppercased() : value
+            var output = keyboardMode == .letters && (uppercase || displayShiftState.isUpper) ? value.uppercased() : value
+            let isApostrophe = value == "'"
+            if (isApostrophe || value == "\""), smartQuotesInField {
+                let context = textDocumentProxy.documentContextBeforeInput
+                output = KeyboardInputPolicy.quotation(value, previous: context?.last,
+                    hasContext: context != nil || !textDocumentProxy.hasText)
+            }
             textDocumentProxy.insertText(output)
+            if isApostrophe, keyboardMode != .letters, !KeyboardInputPolicy.startsWithNumbers(inputType) {
+                keyboardMode = .letters
+            }
             if keyboardMode == .letters, shiftState == .upper {
                 shiftState = .lower
                 rebuildKeyboardRowsIfNeeded()

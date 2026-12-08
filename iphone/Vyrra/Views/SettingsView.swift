@@ -1597,6 +1597,13 @@ private struct KeyboardSetupView: View {
                         }
                         .padding(.vertical, 14)
                         Divider()
+                        Toggle("Smart Quotes", isOn: Binding(
+                            get: { keyboardAppearance.usesSmartQuotes },
+                            set: { keyboardAppearance.smartQuotesEnabled = $0 }
+                        ))
+                        .accessibilityHint("Use curly quotes in writing fields. Fields that request straight quotes keep them.")
+                        .padding(.vertical, 12)
+                        Divider()
                         Toggle("Character Preview", isOn: Binding(
                             get: { keyboardAppearance.showsCharacterPreview },
                             set: { keyboardAppearance.characterPreviewEnabled = $0 }

@@ -68,14 +68,16 @@ final class KeyboardKeyRowView: UIView {
     private let referenceUnitCount: CGFloat?
     private let rowHeight: CGFloat
     private let letterControls: Bool
+    private let symbolControls: Bool
     private let actionCells: Bool
 
-    init(buttons: [(UIButton, CGFloat)], referenceUnitCount: CGFloat?, height: CGFloat, letterControls: Bool, actionCells: Bool = false) {
+    init(buttons: [(UIButton, CGFloat)], referenceUnitCount: CGFloat?, height: CGFloat, letterControls: Bool, actionCells: Bool = false, symbolControls: Bool = false) {
         weightedButtons = buttons.map { (button: $0.0, weight: $0.1) }
         self.referenceUnitCount = referenceUnitCount
         rowHeight = height
         self.letterControls = letterControls
         self.actionCells = actionCells
+        self.symbolControls = symbolControls
         super.init(frame: .zero)
 
         weightedButtons.forEach { addSubview($0.button) }
@@ -95,7 +97,7 @@ final class KeyboardKeyRowView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        let frames = actionCells ? KeyboardGeometry.actionRowFrames(cells: weightedButtons.map { $0.weight }, in: bounds) : letterControls ? KeyboardGeometry.letterControlFrames(in: bounds) : KeyboardGeometry.frames(
+        let frames = symbolControls ? KeyboardGeometry.symbolControlFrames(in: bounds) : actionCells ? KeyboardGeometry.actionRowFrames(cells: weightedButtons.map { $0.weight }, in: bounds) : letterControls ? KeyboardGeometry.letterControlFrames(in: bounds) : KeyboardGeometry.frames(
             for: weightedButtons.map { $0.weight },
             in: bounds,
             referenceUnitCount: referenceUnitCount
@@ -128,6 +130,7 @@ class KeyboardFeedbackButton: UIButton {
     var kind: KeyKind?
     var previewText: String?
     var usesFaceTint: (() -> Bool)?
+    var pressStateChanged: ((Bool) -> Void)?
     var faceRise: CGFloat = 0
     var pressedInk: UIColor = .clear { didSet { pressLayer.backgroundColor = pressedInk.cgColor } }
     private let pressLayer = CALayer()
@@ -153,6 +156,7 @@ class KeyboardFeedbackButton: UIButton {
         let wasPressed = showsPress
         if active && isEnabled { pressOwners.insert(owner) } else { pressOwners.remove(owner) }
         guard showsPress != wasPressed else { return }
+        pressStateChanged?(showsPress)
         pressLayer.removeAnimation(forKey: "release")
         CATransaction.begin()
         CATransaction.setDisableActions(true)

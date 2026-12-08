@@ -96,6 +96,19 @@ final class KeyboardControllerTests: XCTestCase {
         XCTAssertEqual(keyboard.host.text, "ABc")
     }
 
+    func testApostropheReturnsToLettersAndObeysTheHostQuotePreference() throws {
+        let keyboard = keyboard()
+        keyboard.host.text = "I"
+        try tap("Numbers", on: keyboard); try tap("Apostrophe", on: keyboard)
+        XCTAssertEqual(keyboard.host.text, "I’")
+        try tap("m", on: keyboard)
+        XCTAssertEqual(keyboard.host.text, "I’m")
+        keyboard.host.text = "she"; keyboard.host.smartQuotesType = .no
+        try tap("Numbers", on: keyboard); try tap("Apostrophe", on: keyboard)
+        try tap("s", on: keyboard)
+        XCTAssertEqual(keyboard.host.text, "she's")
+    }
+
     func testNumbersSpaceReturnsToLettersAndDeleteRemovesOneGrapheme() throws {
         let keyboard = keyboard()
         try tap("Numbers", on: keyboard); try tap("1", on: keyboard); try tap("Space", on: keyboard)
@@ -385,6 +398,21 @@ final class KeyboardControllerTests: XCTestCase {
         var prefs = KeyboardAppearancePreferences(); prefs.characterPreviewEnabled = false
         k.testAppearance = prefs; k.reloadPayload()
         XCTAssertEqual(a.usesFaceTint?(), true)
+    }
+
+    func testDeleteFillsWhileHeldAndRestoresItsOutlineOnCancelOrRelease() throws {
+        let k = keyboard(), del = try typedKey("Delete", on: k)
+        let original = try XCTUnwrap(del.configuration?.image)
+        for cancelled in [true, false] {
+            k.host.text = "ab"
+            let f = finger(del)
+            del.touchesBegan([f], with: nil)
+            XCTAssertNotEqual(del.configuration?.image, original)
+            XCTAssertEqual(del.configuration?.image, UIImage(systemName: "delete.left.fill"))
+            if cancelled { del.touchesCancelled([f], with: nil) } else { del.touchesEnded([f], with: nil) }
+            XCTAssertEqual(del.configuration?.image, original)
+            XCTAssertEqual(k.host.text, cancelled ? "ab" : "a")
+        }
     }
 
     func testControlsHighlightTheWholeFaceAndEnlargeThePressedSymbol() throws {
@@ -912,6 +940,7 @@ private final class KeyboardTestDocument: NSObject, UITextDocumentProxy {
     var documentInputMode: UITextInputMode? { nil }
     var hasText: Bool { !text.isEmpty }
     var keyboardType: UIKeyboardType = .default
+    var smartQuotesType: UITextSmartQuotesType = .default
     var returnKeyType: UIReturnKeyType = .default
     var autocapitalizationType: UITextAutocapitalizationType = .sentences
     var enablesReturnKeyAutomatically = false

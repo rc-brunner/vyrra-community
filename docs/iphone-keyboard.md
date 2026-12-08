@@ -1,6 +1,8 @@
 # iPhone keyboard feel
 
-[Build 37 on the iPhone 15 Plus](iphone-keyboard-build-37.md) shows the latest in-place press and keyboard colors in light and dark. [Watch the recording](evidence/keyboard-feel-37/iphone-15-plus-controls.mp4).
+[Build 38 on the iPhone 15 Plus](iphone-keyboard-build-38.md) includes the filled Delete icon, temporary letter and punctuation slides, and a return to letters after typing an apostrophe. [Watch Apple and Vyrra side by side](evidence/keyboard-feel-38/iphone-15-plus-controls.mp4).
+
+[Build 37 on the iPhone 15 Plus](iphone-keyboard-build-37.md) shows the in-place press and keyboard colors in light and dark. [Watch the recording](evidence/keyboard-feel-37/iphone-15-plus-controls.mp4).
 
 Read the [build 36 control and geometry measurements](iphone-keyboard-build-36.md) and watch the [control presses side by side](evidence/keyboard-feel-36/iphone-control-press-build-36.mp4). Space, Delete, Return and Shift change shade in place by default. The top of every portrait row now aligns on both measured simulators.
 
