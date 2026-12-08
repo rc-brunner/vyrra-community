@@ -121,6 +121,41 @@ final class KeyboardGeometryTests: XCTestCase {
         }
     }
 
+    func testExistingKeyboardPreferencesKeepPreviewAndOptOutOfTypingHaptics() throws {
+        let legacy = Data(#"{"size":"large","textSize":"small","hapticsEnabled":true}"#.utf8)
+        var prefs = try JSONDecoder().decode(KeyboardAppearancePreferences.self, from:legacy)
+        XCTAssertTrue(prefs.showsCharacterPreview); XCTAssertFalse(prefs.playsTypingHaptics)
+        prefs.typingHapticsEnabled = true; prefs.characterPreviewEnabled = false
+        XCTAssertEqual(try JSONDecoder().decode(KeyboardAppearancePreferences.self, from: JSONEncoder().encode(prefs)), prefs)
+        XCTAssertTrue(prefs.playsTypingHaptics); XCTAssertFalse(prefs.showsCharacterPreview)
+        prefs.hapticsEnabled = false; XCTAssertFalse(prefs.playsTypingHaptics)
+    }
+
+    func testStandardPhonePitchMatchesMeasuredUSKeyboard() {
+        for (width, pitch): (CGFloat, CGFloat) in [(402, 54), (440, 56), (874, 40)] {
+            let layout = KeyboardPhoneLayout.profile(width: width, phone: true)
+            XCTAssertEqual(layout.keyHeight(size: .standard) + layout.gap(size: .standard), pitch)
+            XCTAssertGreaterThan(layout.contentHeight(size: .large), layout.contentHeight(size: .standard))
+        }
+        XCTAssertEqual(KeyboardPhoneLayout.profile(width: 874, phone: false), .regular)
+        XCTAssertEqual(KeyboardPhoneLayout.landscape.sideInset(width:874, screenWidth:874),79)
+        XCTAssertEqual(KeyboardPhoneLayout.landscape.sideInset(width:724, screenWidth:874)+75,79)
+    }
+
+    func testActionRowSplitPointsFollowTheLetterGridAtBothWidths() {
+        for width: CGFloat in [390, 428] {
+            let frame = CGRect(x: 6, y: 0, width: width, height: 44)
+            let unit = (width + KeyboardGeometry.keyGap) / 10
+            for cells: [CGFloat] in [[2.5, 5, 2.5], [1.25, 1.25, 5, 2.5], [2.5, 3, 1, 1, 2.5], [2, 6, 2]] {
+                let caps = KeyboardGeometry.actionRowFrames(cells: cells, in: frame)
+                XCTAssertEqual(caps.count, cells.count)
+                XCTAssertEqual(caps[1].minX, frame.minX + cells[0] * unit, accuracy: 0.001)
+                XCTAssertEqual(caps.last!.maxX, frame.maxX, accuracy: 0.001)
+                assertConsistentGaps(caps); assertNoOverlap(caps)
+            }
+        }
+    }
+
     func testInvalidGeometryReturnsNoFrames() {
         let bounds = CGRect(x: 0, y: 0, width: 320, height: KeyboardGeometry.keyHeight)
 

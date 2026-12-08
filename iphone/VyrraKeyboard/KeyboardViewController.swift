@@ -27,7 +27,19 @@ class KeyboardViewController: UIInputViewController {
     private var previewDismissal: DispatchWorkItem?
     private var previewGeneration = 0
     private let letterOrder = KeyboardLetterOrder()
+    private let alternateStrip = KeyboardAlternateStrip()
+    private weak var alternateOwner: KeyboardKeyButton?
+    private weak var heldShift: KeyboardKeyButton?
+    private var usedShift = false
+    private weak var heldNumberPage: KeyboardKeyButton?
+    private var numberOverlay: KeyboardTouchRegion?
+    private var savedLetterButtons: [KeyboardKeyButton] = []
+    private var usedNumberPage = false
+    private var leaveNumberPage: KeyboardMode?
     private var activeKeyTouches = 0
+    private var resettingTouches = false
+    private var lastColorStyle: UIUserInterfaceStyle?
+    private lazy var typingImpact = UIImpactFeedbackGenerator(style: .light)
     private var isTrackpadActive = false
     private var lastShiftTap: TimeInterval?
     private var manualShift = false
@@ -48,6 +60,9 @@ class KeyboardViewController: UIInputViewController {
     private var lastPresenceWrite = Date.distantPast
     private var isKeyboardVisible = false
     private var appearance = KeyboardAppearancePreferences()
+    private var layoutProfile = KeyboardPhoneLayout.regular
+    private var sideConstraints: [NSLayoutConstraint] = []
+    private var renderedCase: KeyboardShiftState?
     private var preferredHeightConstraint: NSLayoutConstraint?
     private var keyRowsHeightConstraint: NSLayoutConstraint?
     private let impactGenerator = UIImpactFeedbackGenerator(style: .light)
@@ -95,9 +110,7 @@ class KeyboardViewController: UIInputViewController {
         stopPolling()
         applySurfaceTransition(animated: false)
         dictationPanel.waveform.activity = .idle
-        letterOrder.reset()
-        keyButtons.forEach { $0.cancelTrackingTouch() }
-        clearCharacterPreview()
+        cancelTypingGestures()
         dismissGuidance()
         pendingSpaceTap = nil
     }
@@ -121,8 +134,10 @@ class KeyboardViewController: UIInputViewController {
     }
 
     private func synchronizeInputTraits() {
+        guard !resettingTouches else { return }
         let newType = textDocumentProxy.keyboardType ?? .default
         if documentID != textDocumentProxy.documentIdentifier || inputType != newType {
+            if documentID != nil { cancelTypingGestures() }
             documentID = textDocumentProxy.documentIdentifier
             inputType = newType
             keyboardMode = KeyboardInputPolicy.startsWithNumbers(newType) ? .symbols : .letters
@@ -163,9 +178,11 @@ class KeyboardViewController: UIInputViewController {
         containerStack.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(containerStack)
 
-        NSLayoutConstraint.activate([
+        sideConstraints = [
             containerStack.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: KeyboardGeometry.horizontalInset),
-            containerStack.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -KeyboardGeometry.horizontalInset),
+            view.trailingAnchor.constraint(equalTo: containerStack.trailingAnchor, constant: KeyboardGeometry.horizontalInset)
+        ]
+        NSLayoutConstraint.activate(sideConstraints + [
             containerStack.topAnchor.constraint(equalTo: view.topAnchor, constant: KeyboardGeometry.topInset),
             containerStack.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -KeyboardGeometry.bottomInset)
         ])
@@ -174,6 +191,7 @@ class KeyboardViewController: UIInputViewController {
         containerStack.addArrangedSubview(commandBar)
 
         configureKeyboardShell()
+        (view as? KeyboardInputView)?.typingRegion = keyboardShell
         containerStack.addArrangedSubview(keyboardShell)
         configureDictationPanel()
         configureGuidanceBubble()
@@ -187,12 +205,36 @@ class KeyboardViewController: UIInputViewController {
         keyPreview.backgroundColor = .clear
         keyPreview.isOpaque = false
         keyPreview.layer.shadowColor = UIColor.black.cgColor
-        keyPreview.layer.shadowOpacity = 0.16
+        keyPreview.layer.shadowOpacity = 0
         keyPreview.layer.shadowRadius = 2
         keyPreview.layer.shadowOffset = CGSize(width: 0, height: 1)
         view.addSubview(keyPreview)
+        alternateStrip.isHidden = true
+        view.addSubview(alternateStrip)
         rebuildKeyboardRowsIfNeeded(force: true)
         updateColors()
+    }
+
+    override func viewWillLayoutSubviews() {
+        super.viewWillLayoutSubviews()
+        let width = view.bounds.width
+        guard width > 0 else { return }
+        let profile = KeyboardPhoneLayout.profile(width: width, phone: traitCollection.userInterfaceIdiom == .phone)
+        let screen = view.window?.windowScene?.screen.bounds.size
+        let landscapeWidth = screen.map { max($0.width, $0.height) } ?? width
+        let inset = profile.sideInset(width: width, screenWidth: landscapeWidth)
+        for constraint in sideConstraints where constraint.constant != inset { constraint.constant = inset }
+        guard profile != layoutProfile else { return }
+        cancelTypingGestures()
+        layoutProfile = profile
+        updateSizeConstraints()
+        rebuildKeyboardRowsIfNeeded(force: true)
+    }
+
+    private func updateSizeConstraints() {
+        preferredHeightConstraint?.constant = layoutProfile.contentHeight(size: appearance.size)
+        keyRowsHeightConstraint?.constant = layoutProfile.rowsHeight(size: appearance.size)
+        keyboardStack.spacing = layoutProfile.gap(size: appearance.size)
     }
 
     private func configureCommandBar() {
@@ -270,9 +312,7 @@ class KeyboardViewController: UIInputViewController {
         dictationPanel.isUserInteractionEnabled = visible
         dictationPanel.accessibilityElementsHidden = !visible
         if visible {
-            letterOrder.reset()
-            keyButtons.forEach { $0.cancelTrackingTouch() }
-            clearCharacterPreview()
+            cancelTypingGestures()
             pendingSpaceTap = nil
         }
         applySurfaceTransition(animated: animated)
@@ -439,12 +479,17 @@ class KeyboardViewController: UIInputViewController {
         ))
     }
 
+    func readKeyboardAppearance() -> KeyboardAppearancePreferences? { try? KeyboardSharedStore.readAppearance() }
+    func playTypingImpact() { typingImpact.impactOccurred(intensity: 0.4); typingImpact.prepare() }
+
     private func reloadAppearance() {
-        guard let newAppearance = try? KeyboardSharedStore.readAppearance(), newAppearance != appearance else { return }
+        guard let newAppearance = readKeyboardAppearance(), newAppearance != appearance else { return }
+        let resized = newAppearance.size != appearance.size || newAppearance.textSize != appearance.textSize
+        if !newAppearance.showsCharacterPreview { clearCharacterPreview() }
         appearance = newAppearance
-        preferredHeightConstraint?.constant = appearance.size.contentHeight
-        keyRowsHeightConstraint?.constant = appearance.size.keyRowsHeight
-        keyboardStack.spacing = appearance.size.rowGap
+        if appearance.playsTypingHaptics { typingImpact.prepare() }
+        guard resized else { return }
+        updateSizeConstraints()
         guidanceLabel.font = .systemFont(ofSize: 12 * appearance.textSize.scale, weight: .medium)
         rebuildKeyboardRowsIfNeeded(force: true)
         view.setNeedsLayout()
@@ -779,10 +824,14 @@ class KeyboardViewController: UIInputViewController {
     }
 
     private func rebuildKeyboardRowsIfNeeded(force: Bool = false) {
-        guard activeKeyTouches == 0 else { return }
-        let signature = "\(keyboardMode)-\(shiftState)-\(showsInputModeSwitchKey)-\(traitCollection.userInterfaceStyle)-\(textDocumentProxy.keyboardAppearance?.rawValue ?? 0)-\(textDocumentProxy.returnKeyType?.rawValue ?? 0)-\(textDocumentProxy.hasText)-\(textDocumentProxy.enablesReturnKeyAutomatically == true)-\(appearance.size)-\(appearance.textSize)"
-        guard force || signature != lastRenderedKeyboardSignature else { return }
+        guard activeKeyTouches == 0, numberOverlay == nil else { return }
+        let signature = "\(keyboardMode)-\(inputType.rawValue)-\(showsInputModeSwitchKey)-\(traitCollection.userInterfaceStyle)-\(textDocumentProxy.keyboardAppearance?.rawValue ?? 0)-\(textDocumentProxy.returnKeyType?.rawValue ?? 0)-\(appearance.size)-\(appearance.textSize)-\(layoutProfile)"
+        guard force || signature != lastRenderedKeyboardSignature else {
+            refreshKeyFaces()
+            return
+        }
         lastRenderedKeyboardSignature = signature
+        renderedCase = nil
 
         keyboardStack.arrangedSubviews.forEach { view in
             keyboardStack.removeArrangedSubview(view)
@@ -791,7 +840,67 @@ class KeyboardViewController: UIInputViewController {
 
         keyButtons.removeAll()
         keyRows.forEach { keyboardStack.addArrangedSubview(makeKeyRow($0)) }
+        refreshKeyFaces()
     }
+
+    /// UIKit can report new host traits after every keystroke. Keep the physical
+    /// controls (and the finger that owns each one) when only their labels change.
+    private func refreshKeyFaces() {
+        let state = displayShiftState
+        let changesCase = renderedCase != state
+        let enablesReturn = textDocumentProxy.enablesReturnKeyAutomatically != true || textDocumentProxy.hasText
+        renderedCase = state
+        UIView.performWithoutAnimation {
+            for key in keyButtons {
+                switch key.kind {
+                case .text(let raw) where changesCase:
+                    let title = keyTitle(for: raw)
+                    key.previewText = title
+                    if !isTrackpadActive && key.configuration?.title != title { key.configuration?.title = title }
+                case .shift where changesCase:
+                    let symbol = state == .locked ? "capslock.fill" : state.isUpper ? "shift.fill" : "shift"
+                    key.configuration?.image = UIImage(systemName: symbol)
+                    key.configuration?.baseBackgroundColor = state.isUpper ? palette.key : palette.control
+                    key.accessibilityValue = state == .locked ? "Caps Lock on" : state.isUpper ? "Uppercase" : "Lowercase"
+                case .return where key.isEnabled != enablesReturn: key.isEnabled = enablesReturn
+                default: break
+                }
+            }
+        }
+    }
+
+    private var displayShiftState: KeyboardShiftState { heldShift != nil && shiftState != .locked ? .upper : shiftState }
+
+    /// The 123 touch remains on its original UIButton while the number page
+    /// appears above it. UIKit can then deliver a drag, a chord or a cancellation.
+    private func showHeldNumberPage(from owner: KeyboardKeyButton) {
+        guard numberOverlay == nil, keyboardMode == .letters else { return }
+        heldNumberPage = owner; usedNumberPage = false; leaveNumberPage = nil
+        let overlay = KeyboardTouchRegion(frame: keyboardShell.bounds)
+        overlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        overlay.backgroundColor = palette.background
+        let stack = UIStackView(frame: overlay.bounds)
+        stack.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        stack.axis = .vertical; stack.spacing = keyboardStack.spacing
+        savedLetterButtons = keyButtons; keyButtons = []
+        keyboardMode = .symbols; numberOverlay = overlay
+        keyRows.forEach { stack.addArrangedSubview(makeKeyRow($0)) }
+        overlay.addSubview(stack); keyboardShell.addSubview(overlay)
+        keyboardStack.accessibilityElementsHidden = true
+        overlay.layoutIfNeeded(); stack.layoutIfNeeded()
+    }
+
+    private func finishNumberPageIfPossible() {
+        guard activeKeyTouches == 0, let mode = leaveNumberPage, let overlay = numberOverlay else { return }
+        overlay.removeFromSuperview()
+        keyboardStack.accessibilityElementsHidden = false
+        keyButtons = savedLetterButtons; savedLetterButtons = []
+        numberOverlay = nil; heldNumberPage = nil; leaveNumberPage = nil
+        keyboardMode = mode
+        rebuildKeyboardRowsIfNeeded()
+    }
+
+
 
     private var keyRows: [KeyboardRowSpec] {
         switch keyboardMode {
@@ -865,17 +974,18 @@ class KeyboardViewController: UIInputViewController {
     }
 
     private func bottomRow(modeTitle: String) -> [KeySpec] {
-        var row: [KeySpec] = [KeySpec(kind: .modeSwitch(modeTitle), width: 1.35)]
+        let outer: CGFloat = layoutProfile == .landscape ? 2 : 2.5
+        var row: [KeySpec] = [KeySpec(kind: .modeSwitch(modeTitle), width: showsInputModeSwitchKey ? outer / 2 : outer)]
         if showsInputModeSwitchKey {
-            row.append(KeySpec(kind: .globe, width: 1.15))
+            row.append(KeySpec(kind: .globe, width: outer / 2))
         }
         let usesAddressKeys = inputType == .emailAddress || inputType == .URL
-        row.append(KeySpec(kind: .space, width: usesAddressKeys ? 3.8 : 6))
+        row.append(KeySpec(kind: .space, width: 10 - 2 * outer - (usesAddressKeys ? 2 : 0)))
         if usesAddressKeys {
             row.append(.text(inputType == .emailAddress ? "@" : "/", width: 1))
             row.append(.text(".", width: 1))
         }
-        row.append(KeySpec(kind: .return, width: 2.4))
+        row.append(KeySpec(kind: .return, width: outer))
         return row
     }
 
@@ -883,8 +993,9 @@ class KeyboardViewController: UIInputViewController {
         KeyboardKeyRowView(
             buttons: rowSpec.keys.map { (makeKeyButton($0), $0.width) },
             referenceUnitCount: rowSpec.referenceUnitCount,
-            height: appearance.size.rowHeight(rowSpec.height),
-            letterControls: rowSpec.letterControls
+            height: layoutProfile.keyHeight(size: appearance.size),
+            letterControls: rowSpec.letterControls,
+            actionCells: rowSpec.keys.contains { if case .space = $0.kind { return true }; return false }
         )
     }
 
@@ -943,6 +1054,11 @@ class KeyboardViewController: UIInputViewController {
             button.addAction(UIAction { [weak self] _ in self?.handleKey(spec.kind) }, for: .touchUpInside)
         }
         if let key = button as? KeyboardKeyButton {
+            key.kind = spec.kind
+            key.typingFeedback = { [weak self] in
+                guard let self, self.appearance.playsTypingHaptics, !UIAccessibility.isVoiceOverRunning else { return }
+                self.playTypingImpact()
+            }
             if case .text = spec.kind { key.previewText = title }
             if case .delete = spec.kind { key.behavior = .delete }
             if case .space = spec.kind {
@@ -960,20 +1076,91 @@ class KeyboardViewController: UIInputViewController {
                                      y: min(max(position.y, bounds.minY), bounds.maxY - 0.5))
                 return self.keyboardShell.hitTest(inside, with: nil) as? KeyboardKeyButton
             }
+            if case .text(let raw) = spec.kind, !KeyboardAlternates.values(for: raw).isEmpty {
+                key.beginAlternates = { [weak self, weak key] in
+                    guard let self, let key, self.alternateOwner == nil, !self.showsDictationPanel,
+                          !self.isTrackpadActive, !UIAccessibility.isVoiceOverRunning,
+                          let text = key.previewText else { return false }
+                    self.clearCharacterPreview()
+                    self.alternateOwner = key
+                    self.alternateStrip.tintColor = self.palette.text
+                    self.alternateStrip.present(KeyboardAlternates.values(for: text),
+                        key: key.convert(key.bounds, to: self.view), in: self.view.bounds,
+                        palette: self.palette, scale: self.appearance.textSize.scale)
+                    self.view.bringSubviewToFront(self.alternateStrip)
+                    return true
+                }
+                key.selectAlternate = { [weak self, weak key] point in
+                    guard let self, let key, self.alternateOwner === key else { return nil }
+                    return self.alternateStrip.select(at: key.convert(point, to: self.view))
+                }
+                key.endAlternates = { [weak self, weak key] in
+                    guard let self, self.alternateOwner === key else { return }
+                    self.alternateOwner = nil; self.alternateStrip.dismiss()
+                }
+                key.accessibilityCustomActions = KeyboardAlternates.values(for: raw).dropFirst().map { value in
+                    UIAccessibilityCustomAction(name: value) { [weak self] _ in
+                        guard let self, !self.showsDictationPanel, !self.isTrackpadActive else { return false }
+                        self.handleKey(.text(value)); return true
+                    }
+                }
+            }
             let owner = ObjectIdentifier(key)
-            let ordersLetters = key.previewText != nil
+            var uppercaseAtDown = false
+            // Space and Return participate in the same two-thumb sequence as letters.
+            let ordersLetters: Bool
+            switch spec.kind { case .text, .space, .return: ordersLetters = true; default: ordersLetters = false }
             if ordersLetters {
-                key.resolveLetter = { [weak self] chosen in
+                key.resolveLetter = { [weak self] chosen, alternate in
+                    let uppercase = uppercaseAtDown
                     self?.letterOrder.end(owner, action: chosen.map { target in
-                        { target.sendActions(for: .touchUpInside) }
+                        { [weak self] in
+                            if case .text(let value) = target.kind, uppercase || alternate != nil {
+                                self?.handleKey(.text(alternate ?? value), uppercase: uppercase)
+                            } else { target.sendActions(for: .touchUpInside) }
+                        }
                     })
                 }
             }
-            key.touchActivity = { [weak self] began in
-                guard let self else { return }
-                if began && ordersLetters { self.letterOrder.begin(owner) }
+            key.touchActivity = { [weak self, weak key] began in
+                guard let self, let key else { return }
                 self.activeKeyTouches = max(0, self.activeKeyTouches + (began ? 1 : -1))
-                if !began { self.synchronizeInputTraits() }
+                if began {
+                    if ordersLetters { self.letterOrder.begin(owner) }
+                    if case .text = spec.kind {
+                        uppercaseAtDown = self.heldShift != nil
+                        if uppercaseAtDown { self.usedShift = true }
+                        if self.heldNumberPage != nil { self.usedNumberPage = true }
+                    }
+                    if case .shift = spec.kind {
+                        self.heldShift = key; self.usedShift = false; self.refreshKeyFaces()
+                    }
+                    if case .modeSwitch("123") = spec.kind { self.showHeldNumberPage(from: key) }
+                } else {
+                    self.finishNumberPageIfPossible()
+                    self.synchronizeInputTraits()
+                }
+            }
+            if case .shift = spec.kind {
+                key.finishModifier = { [weak self, weak key] chosen in
+                    guard let self, let key, self.heldShift === key else { return false }
+                    let used = self.usedShift
+                    self.heldShift = nil; self.usedShift = false
+                    if chosen === key, !used { self.handleKey(.shift) }
+                    else if case .text(let value) = chosen?.kind { self.handleKey(.text(value), uppercase: true) }
+                    self.refreshKeyFaces()
+                    return true
+                }
+            }
+            if case .modeSwitch("123") = spec.kind {
+                key.finishModifier = { [weak self, weak key] chosen in
+                    guard let self, let key, self.heldNumberPage === key else { return false }
+                    if case .text(let value) = chosen?.kind { self.handleKey(.text(value)) }
+                    let latched: Bool
+                    if case .modeSwitch("ABC") = chosen?.kind { latched = !self.usedNumberPage } else { latched = false }
+                    self.leaveNumberPage = latched ? .symbols : .letters
+                    return true
+                }
             }
             key.moveCursor = { [weak self] offset in
                 self?.pendingSpaceTap = nil
@@ -992,6 +1179,18 @@ class KeyboardViewController: UIInputViewController {
             keyButtons.append(key)
         }
         return button
+    }
+
+    private func cancelTypingGestures() {
+        guard !resettingTouches else { return }
+        resettingTouches = true
+        letterOrder.reset()
+        (keyButtons + savedLetterButtons).forEach { $0.cancelTrackingTouch() }
+        heldShift = nil; usedShift = false
+        if numberOverlay != nil { leaveNumberPage = .letters; finishNumberPageIfPossible() }
+        alternateOwner = nil; alternateStrip.dismiss()
+        clearCharacterPreview()
+        resettingTouches = false
     }
 
     private func clearCharacterPreview() {
@@ -1020,7 +1219,7 @@ class KeyboardViewController: UIInputViewController {
         previewDismissal = nil
         keyPreview.layer.removeAllAnimations()
         keyPreview.alpha = 1
-        guard !isTrackpadActive, !showsDictationPanel, !UIAccessibility.isVoiceOverRunning else {
+        guard appearance.showsCharacterPreview, alternateOwner == nil, !isTrackpadActive, !showsDictationPanel, !UIAccessibility.isVoiceOverRunning else {
             clearCharacterPreview()
             return
         }
@@ -1029,28 +1228,27 @@ class KeyboardViewController: UIInputViewController {
                 keyPreview.isHidden = true
                 return
             }
-            // Text commits immediately. Keep a very quick tap legible for one short beat.
+            // In the system reference the cap stays fully opaque, then clears in
+            // a single frame. This short visual hold never delays the document.
             let item = DispatchWorkItem { [weak self] in
                 guard let self, self.previewGeneration == generation else { return }
-                UIView.animate(withDuration: 0.055, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
-                    self.keyPreview.alpha = 0
-                } completion: { [weak self] _ in
-                    guard let self, self.previewGeneration == generation else { return }
-                    self.keyPreview.isHidden = true
-                    self.keyPreview.alpha = 1
-                }
+                self.keyPreview.isHidden = true
+                self.previewDismissal = nil
             }
             previewDismissal = item
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.035, execute: item)
+            DispatchQueue.main.asyncAfter(deadline: .now() + KeyboardCharacterPreview.releaseHold, execute: item)
             return
         }
         let frame = key.convert(key.bounds, to: view)
-        let width = max(frame.width + 18, 48)
-        let top = max(0, frame.minY - 52)
-        keyPreview.frame = CGRect(x: min(max(frame.midX - width / 2, 2), view.bounds.width - width - 2),
-                                  y: top, width: width, height: frame.minY + 3 - top)
-        keyPreview.configure(text: text, keyWidth: frame.width, stemCenter: frame.midX - keyPreview.frame.minX,
-                             fill: palette.key, ink: palette.text)
+        let edge = keyboardShell.frame.minX + containerStack.frame.minX
+        let width = min(view.bounds.width - 2 * edge, frame.width + (layoutProfile == .landscape ? 16 : 24))
+        guard width >= frame.width, frame.height > 0 else { keyPreview.isHidden = true; return }
+        let top = max(view.bounds.minY, frame.minY - (frame.height * 1.5).rounded())
+        keyPreview.frame = CGRect(x: min(max(frame.midX - width / 2, edge), view.bounds.width - width - edge),
+                                  y: top, width: width, height: frame.maxY - top)
+        keyPreview.configure(text: text, key: key.convert(key.bounds, to: keyPreview),
+                             fill: palette.key, ink: palette.text,
+                             fontSize: (layoutProfile == .landscape ? 29 : 36) * appearance.textSize.scale)
         keyPreview.isHidden = false
         view.bringSubviewToFront(keyPreview)
     }
@@ -1058,7 +1256,7 @@ class KeyboardViewController: UIInputViewController {
     private func fontSize(for kind: KeyKind) -> CGFloat {
         switch kind {
         case .text:
-            return keyboardMode == .letters ? 23 : 22
+            return layoutProfile == .landscape ? 20 : (keyboardMode == .letters ? 23 : 22)
         case .space:
             return 16
         case .modeSwitch:
@@ -1066,13 +1264,13 @@ class KeyboardViewController: UIInputViewController {
         case .return:
             return 16
         case .shift, .delete, .globe:
-            return 21
+            return layoutProfile == .landscape ? 16 : 18
         }
     }
 
     private func keyTitle(for value: String) -> String {
         guard keyboardMode == .letters else { return value }
-        return shiftState.isUpper ? value.uppercased() : value
+        return displayShiftState.isUpper ? value.uppercased() : value
     }
 
     private func accessibilityLabel(for kind: KeyKind) -> String {
@@ -1139,7 +1337,7 @@ class KeyboardViewController: UIInputViewController {
         }
     }
 
-    private func handleKey(_ kind: KeyKind) {
+    private func handleKey(_ kind: KeyKind, uppercase: Bool = false) {
         guard !showsDictationPanel else { return }
         dismissGuidance()
         guard !isTrackpadActive else { return }
@@ -1148,11 +1346,11 @@ class KeyboardViewController: UIInputViewController {
         switch kind {
         case .text(let value):
             pendingSpaceTap = nil
-            let output = keyboardMode == .letters && shiftState.isUpper ? value.uppercased() : value
+            let output = keyboardMode == .letters && (uppercase || displayShiftState.isUpper) ? value.uppercased() : value
             textDocumentProxy.insertText(output)
             if keyboardMode == .letters, shiftState == .upper {
                 shiftState = .lower
-                rebuildKeyboardRowsIfNeeded(force: true)
+                rebuildKeyboardRowsIfNeeded()
             }
         case .shift:
             pendingSpaceTap = nil
@@ -1161,7 +1359,7 @@ class KeyboardViewController: UIInputViewController {
             shiftState = shiftState.tapped(at: now, after: lastShiftTap)
             lastShiftTap = wasLocked ? nil : now
             manualShift = true
-            rebuildKeyboardRowsIfNeeded(force: true)
+            rebuildKeyboardRowsIfNeeded()
         case .delete:
             pendingSpaceTap = nil
             textDocumentProxy.deleteBackward()
@@ -1173,7 +1371,7 @@ class KeyboardViewController: UIInputViewController {
             default: keyboardMode = .symbols
             }
             shiftState = .lower
-            rebuildKeyboardRowsIfNeeded(force: true)
+            rebuildKeyboardRowsIfNeeded()
         case .space:
             insertSpace()
             if !KeyboardInputPolicy.startsWithNumbers(inputType) { keyboardMode = .letters }
@@ -1278,6 +1476,9 @@ class KeyboardViewController: UIInputViewController {
     }
 
     private func updateColors() {
+        let appearanceStyle = colorStyle
+        guard lastColorStyle != appearanceStyle else { return }
+        lastColorStyle = appearanceStyle
         view.backgroundColor = palette.background
         keyboardShell.backgroundColor = .clear
         UIView.performWithoutAnimation {
@@ -1320,13 +1521,12 @@ class KeyboardViewController: UIInputViewController {
         )
     }
 
-    private var palette: KeyboardPalette {
-        let style: UIUserInterfaceStyle
+    private var colorStyle: UIUserInterfaceStyle {
         switch textDocumentProxy.keyboardAppearance {
-        case .dark: style = .dark
-        case .light: style = .light
-        default: style = traitCollection.userInterfaceStyle
+        case .dark: .dark
+        case .light: .light
+        default: traitCollection.userInterfaceStyle
         }
-        return KeyboardPalette(style: style)
     }
+    private var palette: KeyboardPalette { KeyboardPalette(style: colorStyle) }
 }

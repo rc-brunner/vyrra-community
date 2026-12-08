@@ -2,6 +2,18 @@ import UIKit
 
 final class KeyboardInputView: UIInputView, UIInputViewAudioFeedback {
     var enableInputClicksWhenVisible: Bool { true }
+    weak var typingRegion: UIView?
+
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        let original = super.hitTest(point, with: event)
+        guard original === self || original == nil, bounds.contains(point),
+              let region = typingRegion, region.superview?.isUserInteractionEnabled == true else { return original }
+        let local = region.convert(point, from: self)
+        guard local.y >= 0, local.y < region.bounds.height, region.bounds.width > 1,
+              local.x >= -8, local.x < region.bounds.width+8 else { return original }
+        let inside = CGPoint(x: min(max(local.x, 0), region.bounds.width-0.5), y: local.y)
+        return region.hitTest(inside, with: event) ?? original
+    }
 }
 #if KEYBOARD_TESTING
 @testable import Vyrra
@@ -56,12 +68,14 @@ final class KeyboardKeyRowView: UIView {
     private let referenceUnitCount: CGFloat?
     private let rowHeight: CGFloat
     private let letterControls: Bool
+    private let actionCells: Bool
 
-    init(buttons: [(UIButton, CGFloat)], referenceUnitCount: CGFloat?, height: CGFloat, letterControls: Bool) {
+    init(buttons: [(UIButton, CGFloat)], referenceUnitCount: CGFloat?, height: CGFloat, letterControls: Bool, actionCells: Bool = false) {
         weightedButtons = buttons.map { (button: $0.0, weight: $0.1) }
         self.referenceUnitCount = referenceUnitCount
         rowHeight = height
         self.letterControls = letterControls
+        self.actionCells = actionCells
         super.init(frame: .zero)
 
         weightedButtons.forEach { addSubview($0.button) }
@@ -81,7 +95,7 @@ final class KeyboardKeyRowView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        let frames = letterControls ? KeyboardGeometry.letterControlFrames(in: bounds) : KeyboardGeometry.frames(
+        let frames = actionCells ? KeyboardGeometry.actionRowFrames(cells: weightedButtons.map { $0.weight }, in: bounds) : letterControls ? KeyboardGeometry.letterControlFrames(in: bounds) : KeyboardGeometry.frames(
             for: weightedButtons.map { $0.weight },
             in: bounds,
             referenceUnitCount: referenceUnitCount
@@ -101,7 +115,8 @@ final class KeyboardKeyRowView: UIView {
         return weightedButtons
             .filter { !$0.button.isHidden && $0.button.isUserInteractionEnabled && $0.button.isEnabled }
             .min { lhs, rhs in
-                abs(lhs.button.frame.midX - point.x) < abs(rhs.button.frame.midX - point.x)
+                func distance(_ frame: CGRect) -> CGFloat { max(frame.minX - point.x, point.x - frame.maxX, 0) }
+                return distance(lhs.button.frame) < distance(rhs.button.frame)
             }?
             .button
     }
@@ -114,11 +129,18 @@ final class KeyboardKeyButton: UIButton {
     var behavior: Behavior = .regular
     var neighborAtPoint: ((CGPoint, UIView) -> KeyboardKeyButton?)?
     var touchActivity: ((Bool) -> Void)?
-    var resolveLetter: ((KeyboardKeyButton?) -> Void)?
+    var typingFeedback: (() -> Void)?
+    var resolveLetter: ((KeyboardKeyButton?, String?) -> Void)?
+    var finishModifier: ((KeyboardKeyButton?) -> Bool)?
+    var beginAlternates: (() -> Bool)?
+    var selectAlternate: ((CGPoint) -> String?)?
+    var endAlternates: (() -> Void)?
+    private var showingAlternates = false
     var moveCursor: ((Int) -> Void)?
     var previewChanged: ((KeyboardKeyButton?, Bool) -> Void)?
     var trackpadActivity: ((Bool) -> Void)?
     private var configurationBeforeTrackpad: UIButton.Configuration?
+    var kind: KeyKind?
     var previewText: String?
     private weak var candidate: KeyboardKeyButton?
     private var holdTimer: Timer?
@@ -134,13 +156,17 @@ final class KeyboardKeyButton: UIButton {
         startPoint = touch.location(in: self)
         setCandidate(self)
         UIDevice.current.playInputClick()
+        typingFeedback?()
         if behavior == .delete {
             sendActions(for: .touchUpInside)
         }
-        guard behavior != .regular else { return }
+        guard behavior != .regular || beginAlternates != nil else { return }
         holdTimer = Timer.scheduledTimer(withTimeInterval: 0.4, repeats: false) { [weak self] _ in
             guard let self, self.trackingFinger else { return }
-            if self.behavior == .delete {
+            if self.behavior == .regular {
+                guard self.candidate === self else { return }
+                self.showingAlternates = self.beginAlternates?() == true
+            } else if self.behavior == .delete {
                 self.repeatTimer = Timer.scheduledTimer(withTimeInterval: 0.075, repeats: true) { [weak self] _ in
                     self?.sendActions(for: .touchUpInside)
                     UIDevice.current.playInputClick()
@@ -158,6 +184,10 @@ final class KeyboardKeyButton: UIButton {
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard trackingFinger, let touch = touches.first else { return }
         let point = touch.location(in: self)
+        if showingAlternates { _ = selectAlternate?(point); return }
+        if behavior == .regular, hypot(point.x - startPoint.x, point.y - startPoint.y) > 9 {
+            holdTimer?.invalidate()
+        }
         if behavior == .space, cursorMovement != nil {
             let offset = cursorMovement?.offset(at: point.x) ?? 0
             if offset != 0 { moveCursor?(offset) }
@@ -177,27 +207,33 @@ final class KeyboardKeyButton: UIButton {
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard trackingFinger else { return }
-        if behavior != .delete, cursorMovement == nil, let touch = touches.first {
-            setCandidate(neighborAtPoint?(touch.location(in: self), self))
+        let point = touches.first?.location(in: self)
+        let alternate = showingAlternates ? point.flatMap { selectAlternate?($0) } : nil
+        if !showingAlternates, behavior != .delete, cursorMovement == nil, let point {
+            setCandidate(neighborAtPoint?(point, self))
         }
-        let chosen = candidate
+        let chosen = showingAlternates ? (alternate == nil ? nil : self) : candidate
         let shouldInsert = behavior != .delete && cursorMovement == nil
-        finishTracking(released: shouldInsert && chosen != nil)
-        if let resolveLetter { resolveLetter(shouldInsert ? chosen : nil) }
-        else if shouldInsert { chosen?.sendActions(for: .touchUpInside) }
+        finishTracking(released: shouldInsert && chosen != nil && !showingAlternates)
+        if finishModifier?(shouldInsert ? chosen : nil) != true {
+            if let resolveLetter { resolveLetter(shouldInsert ? chosen : nil, alternate) }
+            else if shouldInsert { chosen?.sendActions(for: .touchUpInside) }
+        }
         touchActivity?(false)
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard trackingFinger else { return }
         finishTracking()
-        resolveLetter?(nil)
+        _ = finishModifier?(nil)
+        resolveLetter?(nil, nil)
         touchActivity?(false)
     }
 
     override func accessibilityActivate() -> Bool {
         guard isEnabled else { return false }
         UIDevice.current.playInputClick()
+        typingFeedback?()
         sendActions(for: .touchUpInside)
         return true
     }
@@ -217,7 +253,8 @@ final class KeyboardKeyButton: UIButton {
     func cancelTrackingTouch() {
         guard trackingFinger else { return }
         finishTracking()
-        resolveLetter?(nil)
+        _ = finishModifier?(nil)
+        resolveLetter?(nil, nil)
         touchActivity?(false)
     }
 
@@ -233,6 +270,7 @@ final class KeyboardKeyButton: UIButton {
         trackingFinger = false
         holdTimer?.invalidate(); holdTimer = nil
         repeatTimer?.invalidate(); repeatTimer = nil
+        if showingAlternates { endAlternates?(); showingAlternates = false }
         if cursorMovement != nil { trackpadActivity?(false) }
         cursorMovement = nil
         setCandidate(nil, released: released)
@@ -291,43 +329,128 @@ final class KeyboardLetterOrder {
     func reset() { touches.removeAll() }
 }
 
-/// A single reusable keycap. Keep the stem over the pressed letter even when
-/// the enlarged top is clamped inside the left or right edge of the keyboard.
+/// Draw a single opaque key from its enlarged head down to the original face.
 final class KeyboardCharacterPreview: UILabel {
+    static let releaseHold: TimeInterval = 0.040
     private var cap = UIBezierPath()
     private var fill = UIColor.clear
+    private var glyphRect = CGRect.zero
 
-    func configure(text: String, keyWidth: CGFloat, stemCenter: CGFloat, fill: UIColor, ink: UIColor) {
+    func configure(text: String, key: CGRect, fill: UIColor, ink: UIColor, fontSize: CGFloat) {
         self.text = text
         self.fill = fill
         textColor = ink
-        let w = bounds.width, h = bounds.height, r: CGFloat = 10
-        let half = min(keyWidth / 2, w / 2 - 4)
-        let l = min(max(stemCenter - half, 1), w - 2 * half - 1)
-        let t = l + 2 * half
+        font = .systemFont(ofSize: fontSize)
+        let w = bounds.width, h = bounds.height
+        let left = max(0, key.minX), right = min(w, key.maxX), rise = max(0, key.minY)
+        let r = min(11, w / 5)
+        let baseR = min(KeyboardGeometry.cornerRadius, key.width / 3)
+        let shoulder = min(18, rise * 0.32)
         let path = UIBezierPath()
         path.move(to: CGPoint(x: r, y: 0))
         path.addLine(to: CGPoint(x: w-r, y: 0))
         path.addQuadCurve(to: CGPoint(x: w, y: r), controlPoint: CGPoint(x: w, y: 0))
-        path.addLine(to: CGPoint(x: w, y: h-23))
-        path.addCurve(to: CGPoint(x: t, y: h-5), controlPoint1: CGPoint(x: w, y: h-12),
-                      controlPoint2: CGPoint(x: t, y: h-15))
-        path.addLine(to: CGPoint(x: t, y: h))
-        path.addLine(to: CGPoint(x: l, y: h))
-        path.addLine(to: CGPoint(x: l, y: h-5))
-        path.addCurve(to: CGPoint(x: 0, y: h-23), controlPoint1: CGPoint(x: l, y: h-15),
-                      controlPoint2: CGPoint(x: 0, y: h-12))
+        path.addLine(to: CGPoint(x: w, y: rise-shoulder))
+        path.addCurve(to: CGPoint(x: right, y: rise+4), controlPoint1: CGPoint(x: w, y: rise-6),
+                      controlPoint2: CGPoint(x: right, y: rise-7))
+        path.addLine(to: CGPoint(x: right, y: h-baseR))
+        path.addQuadCurve(to: CGPoint(x: right-baseR, y: h), controlPoint: CGPoint(x: right, y: h))
+        path.addLine(to: CGPoint(x: left+baseR, y: h))
+        path.addQuadCurve(to: CGPoint(x: left, y: h-baseR), controlPoint: CGPoint(x: left, y: h))
+        path.addLine(to: CGPoint(x: left, y: rise+4))
+        path.addCurve(to: CGPoint(x: 0, y: rise-shoulder), controlPoint1: CGPoint(x: left, y: rise-7),
+                      controlPoint2: CGPoint(x: 0, y: rise-6))
         path.addLine(to: CGPoint(x: 0, y: r))
         path.addQuadCurve(to: CGPoint(x: r, y: 0), controlPoint: .zero)
         path.close()
         cap = path
-        layer.shadowPath = path.cgPath
+        let center = max(font.lineHeight / 2, rise - key.height * 0.74)
+        glyphRect = CGRect(x: 0, y: center - font.lineHeight/2, width: w, height: ceil(font.lineHeight))
         setNeedsDisplay()
     }
 
     override func drawText(in rect: CGRect) {
         fill.setFill()
         cap.fill()
-        super.drawText(in: CGRect(x: 0, y: 0, width: bounds.width, height: bounds.height - 13))
+        super.drawText(in: glyphRect)
     }
+}
+
+/// Common English-layout alternates. The base stays under the original finger;
+/// moving toward the free side of the keyboard selects the next character.
+enum KeyboardAlternates {
+    private static let letters = [
+        "a":"àáâäæãåā", "c":"çćč", "e":"èéêëēėę", "i":"îïíīįì",
+        "l":"ł", "n":"ñń", "o":"ôöòóœøōõ", "s":"ßśš", "u":"ûüùúū",
+        "y":"ÿ", "z":"žźż", "?":"¿", "!":"¡"
+    ]
+    static func values(for key: String) -> [String] {
+        guard let extras = letters[key.lowercased()] else { return [] }
+        return [key] + extras.map {
+            let c = String($0)
+            return key != key.lowercased() ? (c == "ß" ? "ẞ" : c.uppercased()) : c
+        }
+    }
+}
+
+final class KeyboardAlternateStrip: UIView {
+    private var labels: [UILabel] = []
+    private var index: Int?
+    private var slot: CGFloat = 0
+    private var base = CGPoint.zero
+    private var towardRight = true
+    private var values: [String] = []
+    private var keyFrame = CGRect.zero
+
+    func present(_ values: [String], key: CGRect, in area: CGRect, palette: KeyboardPalette, scale: CGFloat) {
+        labels.forEach { $0.removeFromSuperview() }
+        labels = []; self.values = values; index = nil; keyFrame = key
+        isUserInteractionEnabled = false
+        isAccessibilityElement = false
+        accessibilityElementsHidden = true
+        backgroundColor = palette.key
+        layer.cornerRadius = 11
+        layer.cornerCurve = .continuous
+        clipsToBounds = true
+        base = CGPoint(x: key.midX, y: key.midY)
+        towardRight = area.maxX - base.x >= base.x - area.minX
+        slot = min(max(26, key.width), (area.width-12) / CGFloat(values.count))
+        let width = slot * CGFloat(values.count)
+        let start = towardRight ? base.x-slot/2 : base.x+slot/2-width
+        let height = min(49, key.height+4)
+        frame = CGRect(x: min(max(area.minX+6,start), area.maxX-6-width),
+                       y: max(area.minY, key.minY-height-5), width: width, height: height)
+        for (i,v) in values.enumerated() {
+            let x = CGFloat(towardRight ? i : values.count-1-i)*slot
+            let label = UILabel(frame: CGRect(x:x+1,y:3,width:slot-2,height:height-6))
+            label.text=v; label.textAlignment = .center
+            label.textColor=palette.text; label.font = .systemFont(ofSize: min(25*scale, slot-4))
+            label.layer.cornerRadius=7; label.clipsToBounds=true
+            addSubview(label); labels.append(label)
+        }
+        isHidden = false
+        _ = select(at: base)
+    }
+
+    @discardableResult func select(at point: CGPoint) -> String? {
+        guard !values.isEmpty, !isHidden, slot > 0 else { return nil }
+        var next: Int?
+        if point.y >= frame.minY-22, point.y <= keyFrame.maxY+13,
+           point.x >= min(frame.minX, keyFrame.minX)-12, point.x <= max(frame.maxX, keyFrame.maxX)+12 {
+            if frame.contains(point) {
+                let column = min(values.count-1, max(0,Int((point.x-frame.minX)/slot)))
+                next = towardRight ? column : values.count-1-column
+            } else {
+                let offset = (point.x-base.x)*(towardRight ? 1 : -1)
+                next = min(values.count-1, max(0,Int((offset/slot).rounded())))
+            }
+        }
+        if index != next {
+            if let index { labels[index].backgroundColor = .clear; labels[index].textColor = tintColor }
+            if let next { labels[next].backgroundColor = .systemBlue; labels[next].textColor = .white }
+            index = next
+        }
+        return next.map { values[$0] }
+    }
+    func dismiss() { isHidden = true; index = nil; values = []; labels.forEach { $0.removeFromSuperview() }; labels = [] }
 }

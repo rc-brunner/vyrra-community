@@ -46,6 +46,43 @@ struct KeyboardAppearancePreferences: Codable, Equatable {
     var textSize: KeyboardTextSize = .standard
     // Optional for compatibility with preferences saved before this setting.
     var hapticsEnabled: Bool? = nil
+    var characterPreviewEnabled: Bool? = nil
+    var typingHapticsEnabled: Bool? = nil
+    var showsCharacterPreview: Bool { characterPreviewEnabled ?? true }
+    var playsTypingHaptics: Bool { typingHapticsEnabled == true && hapticsEnabled != false }
+}
+
+/// The standard English key faces, measured in a blank iPhone editor. Row pitch
+/// includes the gap. Hit testing includes the clear space between faces.
+enum KeyboardPhoneLayout: Equatable {
+    case regular, widePortrait, landscape
+
+    static func profile(width: CGFloat, phone: Bool) -> Self {
+        guard phone else { return .regular }
+        if width >= 600 { return .landscape }
+        return width >= 428 ? .widePortrait : .regular
+    }
+
+    func keyHeight(size: KeyboardSize) -> CGFloat {
+        if self == .landscape { return size == .large ? 38 : 32 }
+        return size.rowHeight(self == .widePortrait ? 46 : 44)
+    }
+
+    func gap(size: KeyboardSize) -> CGFloat {
+        self == .landscape ? (size == .compact ? 6 : 8) : size.rowGap
+    }
+
+    func rowsHeight(size: KeyboardSize) -> CGFloat { 4 * keyHeight(size: size) + 3 * gap(size: size) }
+    func contentHeight(size: KeyboardSize) -> CGFloat {
+        KeyboardGeometry.preferredContentHeight - KeyboardGeometry.keyRowsHeight + rowsHeight(size: size)
+    }
+    func sideInset(width: CGFloat, screenWidth: CGFloat) -> CGFloat {
+        guard self == .landscape else { return KeyboardGeometry.horizontalInset }
+        // Some keyboard hosts have already inset the entire extension window.
+        // The native keyboard's margin is measured from the physical display.
+        let display = max(width, screenWidth)
+        return max(4, (display * 0.09).rounded() - (display - width) / 2)
+    }
 }
 
 enum KeyboardGeometry {
@@ -75,11 +112,25 @@ enum KeyboardGeometry {
     static func letterControlFrames(in bounds: CGRect) -> [CGRect] {
         let letters = frames(for: Array(repeating: 1, count: 7), in: bounds, referenceUnitCount: 10)
         guard letters.count == 7, let first = letters.first, let last = letters.last else { return [] }
-        let controlWidth = min(44, first.minX - bounds.minX - keyGap)
+        let controlWidth = min((first.width + keyGap) * 1.3 - keyGap, first.minX - bounds.minX - keyGap)
         guard controlWidth > 0 else { return [] }
         return [CGRect(x: bounds.minX, y: bounds.minY, width: controlWidth, height: bounds.height)]
             + letters
             + [CGRect(x: bounds.maxX - controlWidth, y: last.minY, width: controlWidth, height: bounds.height)]
+    }
+
+    /// Each weight counts cells including the following gap. The outside edges
+    /// and split points of Space/123/Return then line up with the letter grid.
+    static func actionRowFrames(cells: [CGFloat], in bounds: CGRect) -> [CGRect] {
+        let total = cells.reduce(0, +)
+        guard total > 0, bounds.width > 0, bounds.height > 0,
+              cells.allSatisfy({ $0 > 0 }) else { return [] }
+        let unit = (bounds.width + keyGap) / total
+        var x = bounds.minX
+        return cells.map { count in
+            defer { x += count * unit }
+            return CGRect(x: x, y: bounds.minY, width: max(0, count * unit - keyGap), height: bounds.height)
+        }
     }
 
     static func frames(

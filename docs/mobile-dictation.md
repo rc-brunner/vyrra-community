@@ -28,3 +28,5 @@ The home row is inset by half a key. The top row shows the long-press number sho
 ### iPhone key presses
 
 Touch-down immediately highlights the selected key and enlarges its letter. Down, drag and release resolve against the same key frames, including wide keys and the gutters. A single release commits immediately. Overlapping letters commit once in touch-down order, including when the second thumb lifts first. A cancelled finger contributes no letter. Each finger owns its preview. Releasing the newest thumb reveals any letter still held by the other thumb. The last released letter holds for 35 ms and fades for 55 ms without delaying input. Cancellation, switching to dictation and leaving the keyboard clear previews. Reduce Motion skips the fade and VoiceOver can activate keys directly.
+
+See the [iPhone typing gestures and measurements](iphone-keyboard.md) for the keypress behavior in build 34.
