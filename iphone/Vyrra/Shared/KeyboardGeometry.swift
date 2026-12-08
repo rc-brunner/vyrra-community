@@ -55,21 +55,27 @@ struct KeyboardAppearancePreferences: Codable, Equatable {
 /// The standard English key faces, measured in a blank iPhone editor. Row pitch
 /// includes the gap. Hit testing includes the clear space between faces.
 enum KeyboardPhoneLayout: Equatable {
-    case regular, widePortrait, landscape
+    case regular, widePortrait, landscape, shortLandscape
 
-    static func profile(width: CGFloat, phone: Bool) -> Self {
+    var isLandscape: Bool { self == .landscape || self == .shortLandscape }
+
+    static func profile(width: CGFloat, phone: Bool, systemMajorVersion: Int) -> Self {
         guard phone else { return .regular }
-        if width >= 600 { return .landscape }
+        if width >= 600 {
+            // The same phone uses a 35.25 pt row pitch in iOS 26 and 40 pt in iOS 27.
+            return systemMajorVersion == 26 ? .shortLandscape : .landscape
+        }
         return width >= 428 ? .widePortrait : .regular
     }
 
     func keyHeight(size: KeyboardSize) -> CGFloat {
+        if self == .shortLandscape { return size == .large ? 33.25 : 27.25 }
         if self == .landscape { return size == .large ? 38 : 32 }
         return size.rowHeight(self == .widePortrait ? 46 : 44)
     }
 
     func gap(size: KeyboardSize) -> CGFloat {
-        self == .landscape ? (size == .compact ? 6 : 8) : size.rowGap
+        isLandscape ? (size == .compact ? 6 : 8) : size.rowGap
     }
 
     func rowsHeight(size: KeyboardSize) -> CGFloat { 4 * keyHeight(size: size) + 3 * gap(size: size) }
@@ -77,7 +83,7 @@ enum KeyboardPhoneLayout: Equatable {
         KeyboardGeometry.preferredContentHeight - KeyboardGeometry.keyRowsHeight + rowsHeight(size: size)
     }
     func sideInset(width: CGFloat, screenWidth: CGFloat) -> CGFloat {
-        guard self == .landscape else { return KeyboardGeometry.horizontalInset }
+        guard isLandscape else { return KeyboardGeometry.horizontalInset }
         // Some keyboard hosts have already inset the entire extension window.
         // The native keyboard's margin is measured from the physical display.
         let display = max(width, screenWidth)

@@ -13,7 +13,23 @@ final class Reference: XCTestCase {
   }
   func testApple() throws { try sample(apple: true) }
   func testVyrra() throws { try sample(apple: false) }
-  private func sample(apple: Bool) throws {
+  func testStandardRowSpacingMatchesAppleAcrossOrientations() throws {
+    defer { XCUIDevice.shared.orientation = .portrait }
+    for orientation in [UIDeviceOrientation.portrait, .landscapeLeft] {
+      XCUIDevice.shared.orientation = orientation
+      let reference = try sample(apple: true, onlyMeasure: true)
+      let candidate = try sample(apple: false, onlyMeasure: true)
+      XCTAssertEqual(reference.count, 4)
+      XCTAssertEqual(candidate.count, 4)
+      guard reference.count == 4, candidate.count == 4 else { continue }
+      for row in 1..<4 {
+        // Each system rounds to the device's pixel grid independently.
+        XCTAssertEqual(candidate[row] - candidate[row-1], reference[row] - reference[row-1],
+                       accuracy: 0.75, "Row spacing at row \(row), orientation \(orientation.rawValue)")
+      }
+    }
+  }
+  @discardableResult private func sample(apple: Bool, onlyMeasure: Bool = false) throws -> [CGFloat] {
     let app = XCUIApplication()
     if apple { app.launchArguments.append("--apple-reference") }
     app.launch()
@@ -47,13 +63,18 @@ final class Reference: XCTestCase {
       }
     }
     XCTAssertEqual(menu.exists, !apple)
-    guard menu.exists == !apple else { return }
+    guard menu.exists == !apple else { return [] }
+    let centers = ["q", "a", "z", "Return"].compactMap { name -> CGFloat? in
+      let row = key(name)
+      return row.exists ? row.frame.midY : nil
+    }
+    if onlyMeasure { return centers }
     let id = apple ? "Apple" : "Vyrra"
     for k in ["q", "w", "p", "a", "g", "l", "z", "m", "Shift", "Delete", "Space", "Return", "123"] {
       let element = key(k)
       if element.exists { print("KEYFRAME \(id) \(k) \(element.frame)") }
     }
-    let shot = XCTAttachment(screenshot: app.screenshot())
+    let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
     shot.name = "\(id) keyboard at rest"
     shot.lifetime = .keepAlways
     add(shot)
@@ -67,5 +88,6 @@ final class Reference: XCTestCase {
     let g = key("g").frame
     app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: g.midX, dy: g.midY)).tap()
     XCTAssertEqual((f.value as? String)?.lowercased(), "gqpg")
+    return centers
   }
 }
