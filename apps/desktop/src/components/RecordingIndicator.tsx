@@ -18,7 +18,7 @@ export function RecordingIndicator() {
           : "Ready",
   };
   return (
-    <main className="flex h-screen items-center justify-between gap-2 bg-surface px-3 text-ink">
+    <main className="dictation-pill">
       <span aria-hidden="true" className="mini-wave">{[.45,.85,.58,1,.52].map((weight,i)=><i key={i} style={{height: `${3+22*weight*Math.sqrt(state.level)}px`}}/>)}</span>
       <span role="status" className="min-w-0 flex-1 text-sm font-semibold">
         {labels[state.phase]}

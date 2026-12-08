@@ -2,7 +2,7 @@ import { useState } from "react";
 import { NotebookPen } from "lucide-react";
 import { cn } from "../lib/cn";
 import { message } from "../lib/dictation";
-import { clock, liveLabel, startNotes, useLiveNotes } from "../lib/meetings";
+import { beginNotes, clock, liveLabel, useLiveNotes } from "../lib/meetings";
 import { isNativeDesktop } from "../lib/native";
 
 /** One click from anywhere: starts notes, or returns to the notes being taken. */
@@ -33,10 +33,7 @@ export function StartNotes({ compact = false }: { compact?: boolean }) {
         onClick={() => {
           setBusy(true);
           setError("");
-          startNotes()
-            .then((key) => {
-              window.location.hash = `/meetings/${key}`;
-            })
+          beginNotes()
             .catch((e: unknown) => {
               setError(message(e));
               window.location.hash = "/meetings";

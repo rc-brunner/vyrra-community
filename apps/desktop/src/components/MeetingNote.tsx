@@ -6,6 +6,7 @@ import {
   ExternalLink,
   LoaderCircle,
   Pause,
+  PictureInPicture2,
   Play,
   RefreshCw,
   Send,
@@ -20,6 +21,7 @@ import { QuietIcon } from "./QuietIcon";
 import { NoteText } from "./NoteText";
 import { SystemAudioFix } from "./SystemAudioFix";
 import { message } from "../lib/dictation";
+import { isNativeDesktop } from "../lib/native";
 import { formatSize, writer as writerModel, writerStatus } from "../lib/models";
 import {
   afterRefusal,
@@ -31,6 +33,7 @@ import {
   noteText,
   noteTitle,
   openMeetingLink,
+  openNotePanel,
   openPrivacySettings,
   pauseNotes,
   phaseName,
@@ -91,15 +94,32 @@ export function Warning({ text, live, micOnly }: { text: string; live: boolean; 
   );
 }
 
-/** Saves what the user types shortly after they pause, and once more when the view closes. */
-function MyNotes({ plan, live }: { plan: MeetingPlan; live: boolean }) {
+/**
+ * Saves what the user types shortly after they pause, and once more when the view closes. Notes
+ * typed in the other window replace these while nothing typed here is waiting to be saved.
+ * `compact` leaves out the heading, for the floating notes, where the tab already says what it is.
+ */
+export function MyNotes({ plan, live, compact = false }: { plan: MeetingPlan; live: boolean; compact?: boolean }) {
   const [text, setText] = useState(plan.mine ?? "");
   const [status, setStatus] = useState("");
+  // The stored notes as this view last read them.
+  const stored = plan.mine ?? "";
+  const [seen, setSeen] = useState(stored);
+  if (stored !== seen) {
+    setSeen(stored);
+    // Nothing typed here is waiting to be saved, so show what the other window saved.
+    if (text === seen) setText(stored);
+  }
   const saved = useRef(plan.mine ?? "");
   const latest = useRef(text);
   useEffect(() => {
     latest.current = text;
     if (text === saved.current) return;
+    // Already stored, by this view or the other window.
+    if (text === seen) {
+      saved.current = text;
+      return;
+    }
     const timer = setTimeout(() => {
       updateNote(plan.key, { mine: text })
         .then(() => {
@@ -109,13 +129,34 @@ function MyNotes({ plan, live }: { plan: MeetingPlan; live: boolean }) {
         .catch((e: unknown) => setStatus(message(e)));
     }, 600);
     return () => clearTimeout(timer);
-  }, [text, plan.key]);
+  }, [text, plan.key, seen]);
   useEffect(
     () => () => {
       if (latest.current !== saved.current) void updateNote(plan.key, { mine: latest.current }).catch(() => {});
     },
     [plan.key],
   );
+  if (compact)
+    return (
+      <section className="my-notes my-notes-compact" data-live={live}>
+        <textarea
+          aria-label="My notes"
+          className="notepad"
+          autoFocus={live}
+          placeholder="Your notes…"
+          value={text}
+          onChange={(e) => {
+            setText(e.target.value);
+            setStatus("");
+          }}
+        />
+        {status && status !== "Saved" && (
+          <p role="status" className="text-xs text-ink-soft">
+            {status}
+          </p>
+        )}
+      </section>
+    );
   return (
     <section aria-labelledby="my-notes" className="my-notes space-y-2" data-live={live}>
       <div className="flex items-center justify-between">
@@ -275,7 +316,7 @@ export function Transcript({ plan, live, lines }: { plan: MeetingPlan; live: boo
   return <Following on={live}>{said}</Following>;
 }
 
-function Ask({ plan, writer }: { plan: MeetingPlan; writer: boolean }) {
+export function Ask({ plan, writer }: { plan: MeetingPlan; writer: boolean }) {
   const [question, setQuestion] = useState("");
   const [answers, setAnswers] = useState<{ q: string; a: string }[]>([]);
   const [busy, setBusy] = useState(false);
@@ -339,7 +380,7 @@ function Ask({ plan, writer }: { plan: MeetingPlan; writer: boolean }) {
   );
 }
 
-function AiNotes({ plan, view, reload }: { plan: MeetingPlan; view: MeetingView; reload: () => Promise<void> }) {
+export function AiNotes({ plan, view, reload }: { plan: MeetingPlan; view: MeetingView; reload: () => Promise<void> }) {
   const writing = view.writing?.includes(plan.key) ?? false;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -518,6 +559,13 @@ export function MeetingNote({
           Meetings
         </a>
         <div className="flex items-center gap-1">
+          {isNativeDesktop() && (
+            <QuietIcon
+              icon={PictureInPicture2}
+              label="Open in a floating window"
+              onClick={() => void act(() => openNotePanel(plan.key))}
+            />
+          )}
           {rec && rec.phase !== "processing" ? (
             <>
               <Button

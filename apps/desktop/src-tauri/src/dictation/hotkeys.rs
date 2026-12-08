@@ -25,8 +25,12 @@ fn show_indicator(app: &AppHandle) -> Result<()> {
     if let Ok(Some(monitor)) = panel.current_monitor() {
         let frame = monitor.work_area();
         let scale = monitor.scale_factor();
-        let width = (254.0 * scale) as i32;
-        let bottom = (86.0 * scale) as i32;
+        let width = panel
+            .outer_size()
+            .map(|size| size.width as i32)
+            .unwrap_or((274.0 * scale) as i32);
+        // The pill sits 10 points inside its window, 26 points above the bottom of the screen.
+        let bottom = (80.0 * scale) as i32;
         let _ = panel.set_position(PhysicalPosition::new(
             frame.position.x + (frame.size.width as i32 - width) / 2,
             frame.position.y + frame.size.height as i32 - bottom,

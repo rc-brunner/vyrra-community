@@ -1,7 +1,7 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "Vyrra Desktop",
-  "version": "0.2.4",
+  "version": "0.2.5",
   "identifier": "com.runnerconcepts.vyrra.desktop",
   "build": {
     "frontendDist": "../dist",
@@ -10,6 +10,7 @@
     "beforeBuildCommand": "pnpm build"
   },
   "app": {
+    "macOSPrivateApi": true,
     "windows": [
       {
         "label": "main",
@@ -26,13 +27,15 @@
         "label": "indicator",
         "url": "index.html#/recording-indicator",
         "title": "Vyrra dictation",
-        "width": 254,
-        "height": 60,
+        "width": 274,
+        "height": 64,
         "resizable": false,
         "visible": false,
         "focus": false,
         "focusable": false,
         "decorations": false,
+        "transparent": true,
+        "shadow": false,
         "alwaysOnTop": true,
         "visibleOnAllWorkspaces": true,
         "skipTaskbar": true
@@ -41,13 +44,15 @@
         "label": "meeting-indicator",
         "url": "index.html#/meeting-indicator",
         "title": "Vyrra meeting notes",
-        "width": 304,
-        "height": 60,
+        "width": 340,
+        "height": 64,
         "resizable": false,
         "visible": false,
         "focus": false,
         "focusable": false,
         "decorations": false,
+        "transparent": true,
+        "shadow": false,
         "alwaysOnTop": true,
         "visibleOnAllWorkspaces": true,
         "skipTaskbar": true

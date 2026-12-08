@@ -651,8 +651,20 @@ pub struct View {
 }
 #[tauri::command]
 pub fn meeting_list(app: AppHandle, state: State<'_, Meetings>) -> Result<View> {
+    view(&app, &state, None)
+}
+/// One note and what its page needs around it. The floating notes window reads this every second
+/// while notes run, so it leaves out the other notes and the participant picture.
+#[tauri::command]
+pub fn meeting_note(app: AppHandle, state: State<'_, Meetings>, key: String) -> Result<View> {
+    view(&app, &state, Some(&key))
+}
+fn view(app: &AppHandle, state: &Meetings, only: Option<&str>) -> Result<View> {
     let db = store::read(&state.dir)?;
-    let avatar = participant::avatar(&db.profile);
+    let avatar = match only {
+        Some(_) => String::new(),
+        None => participant::avatar(&db.profile),
+    };
     let mut profile = db.profile;
     profile.image = profile.image.map(|_| "custom".into());
     Ok(View {
@@ -678,6 +690,7 @@ pub fn meeting_list(app: AppHandle, state: State<'_, Meetings>) -> Result<View> 
         plans: db
             .plans
             .into_iter()
+            .filter(|plan| only.is_none_or(|key| plan.key == key))
             .map(|mut plan| {
                 plan.identity = None;
                 plan.transcript = transcript::tidy(&plan.transcript);
@@ -1098,7 +1111,88 @@ pub async fn meeting_ask(
     })
     .await
 }
-/// Brings the main window forward, optionally on one meeting. Used by the floating notes pill.
+/// The window that holds one note on its own, floating above the call.
+pub const PANEL: &str = "notes";
+/// The floating notes window's size in points, and its distance from the screen's edges.
+const PANEL_WIDTH: f64 = 420.0;
+const PANEL_HEIGHT: f64 = 720.0;
+const PANEL_MARGIN: f64 = 14.0;
+/// Where the floating notes first open: along the right edge of the screen the pill is on, under the pill.
+fn panel_frame(app: &AppHandle) -> Option<(f64, f64, f64)> {
+    let pill = app.get_webview_window("meeting-indicator");
+    let monitor = pill
+        .and_then(|w| w.current_monitor().ok().flatten())
+        .or_else(|| app.primary_monitor().ok().flatten())?;
+    let scale = monitor.scale_factor();
+    let area = monitor.work_area();
+    let (left, top) = (
+        area.position.x as f64 / scale,
+        area.position.y as f64 / scale,
+    );
+    let (width, height) = (
+        area.size.width as f64 / scale,
+        area.size.height as f64 / scale,
+    );
+    // The pill is 64 points tall and sits at the top of the screen.
+    let y = top + PANEL_MARGIN + 64.0;
+    let room = height - (y - top) - PANEL_MARGIN;
+    Some((
+        left + width - PANEL_WIDTH - PANEL_MARGIN,
+        y,
+        room.clamp(420.0, PANEL_HEIGHT),
+    ))
+}
+/// Opens one note in a window of its own: the live transcript, your notes and questions, which
+/// stays above other windows and can be moved anywhere on the desktop. Closing it only hides it, so
+/// it opens again where it was left. It is async because building a window inside a synchronous
+/// command deadlocks on Windows.
+#[tauri::command]
+pub async fn meeting_panel(app: AppHandle, key: String) -> Result<()> {
+    if key.len() != 64 || !key.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("Unknown meeting.");
+    }
+    let route = format!("#/note-panel/{key}");
+    if let Some(window) = app.get_webview_window(PANEL) {
+        window
+            .eval(format!("window.location.hash = '{route}'"))
+            .map_err(|_| "The notes could not be opened.")?;
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+        return Ok(());
+    }
+    let mut builder = tauri::WebviewWindowBuilder::new(
+        &app,
+        PANEL,
+        tauri::WebviewUrl::App(format!("index.html{route}").into()),
+    )
+    .title("Vyrra notes")
+    .inner_size(PANEL_WIDTH, PANEL_HEIGHT)
+    .min_inner_size(340.0, 420.0)
+    .always_on_top(true)
+    .visible_on_all_workspaces(true);
+    if let Some((x, y, height)) = panel_frame(&app) {
+        builder = builder.position(x, y).inner_size(PANEL_WIDTH, height);
+    }
+    let window = builder
+        .build()
+        .map_err(|_| "The notes window could not open.")?;
+    let _ = window.set_focus();
+    Ok(())
+}
+/// Keeps the floating notes above other windows and on every desktop, or lets them be an ordinary window.
+#[tauri::command]
+pub fn meeting_panel_pin(app: AppHandle, on: bool) -> Result<()> {
+    let window = app
+        .get_webview_window(PANEL)
+        .ok_or("The notes window is closed.")?;
+    window
+        .set_always_on_top(on)
+        .map_err(|_| "The notes window could not change.")?;
+    let _ = window.set_visible_on_all_workspaces(on);
+    Ok(())
+}
+/// Brings the main window forward, optionally on one meeting. Used by the floating notes.
 #[tauri::command]
 pub fn meeting_focus(app: AppHandle, key: Option<String>) -> Result<()> {
     let window = app

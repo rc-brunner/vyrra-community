@@ -414,12 +414,32 @@
 
 /* The pill windows are narrower than the app's 320 px minimum page width, which drew a scrollbar
    and pushed the stop button out of view. */
-html[data-surface=pill], html[data-surface=pill] body { min-width: 0; min-height: 0; overflow: hidden; }
-.meeting-pill { display: flex; align-items: center; gap: 6px; height: 100vh; padding: 0 8px 0 6px; overflow: hidden; background: var(--pvw-surface); color: var(--pvw-ink); }
-.meeting-pill-open { display: flex; flex: 1; align-items: center; gap: 8px; min-width: 0; height: 40px; padding: 0 8px; border-radius: 10px; text-align: start; }
-.meeting-pill-open:hover, .meeting-pill-icon:hover { background: var(--pvw-surface-strong); }
+/* The floating pills: a rounded capsule on a clear window, 10 points in from its edges so its shadow fits. */
+html[data-surface=pill], html[data-surface=pill] body { min-width: 0; min-height: 0; overflow: hidden; background: transparent; }
+.meeting-pill, .dictation-pill { display: flex; align-items: center; gap: 6px; height: 44px; margin: 10px; overflow: hidden; border: 1px solid var(--pvw-line-strong); border-radius: 999px; background: var(--pvw-surface); color: var(--pvw-ink); box-shadow: 0 1px 2px rgb(var(--pvw-shadow) / .18), 0 3px 8px rgb(var(--pvw-shadow) / .16); }
+.meeting-pill { padding: 0 4px 0 14px; }
+.dictation-pill { justify-content: space-between; gap: 8px; padding: 0 4px 0 12px; }
+/* Dragging the body moves the pill. Its text is a handle, not something to select. */
+.meeting-pill-status { display: flex; flex: 1; align-items: center; gap: 8px; min-width: 0; height: 100%; user-select: none; -webkit-user-select: none; }
+.meeting-pill-icon:hover { background: var(--pvw-surface-strong); }
 .meeting-pill-icon { display: grid; flex: none; place-items: center; width: 34px; height: 34px; border-radius: 999px; color: var(--pvw-ink); }
 .meeting-pill-stop, .meeting-pill-stop:hover { background: var(--pvw-accent); color: var(--pvw-on-accent); }
+
+/* The floating notes window: the transcript fills it, your notes and questions sit under it. */
+html[data-surface=panel], html[data-surface=panel] body { min-width: 0; min-height: 0; height: 100%; overflow: hidden; }
+.note-panel { display: flex; flex-direction: column; height: 100vh; background: var(--pvw-canvas); color: var(--pvw-ink); }
+.note-panel-bar { display: flex; flex: none; align-items: center; gap: 6px; min-height: 48px; padding: 6px 8px 6px 14px; border-bottom: 1px solid var(--pvw-line); }
+.note-panel-head { display: flex; flex: none; flex-direction: column; gap: 6px; padding: 12px 14px 4px; }
+.note-panel-title { font-size: 1.05rem; letter-spacing: -.02em; }
+.note-panel-transcript { display: flex; flex: 1 1 60%; flex-direction: column; min-height: 120px; overflow: hidden; }
+.note-panel-transcript > * { flex: 1; min-height: 0; }
+.note-panel-bottom { display: flex; flex: 1 1 40%; flex-direction: column; min-height: 170px; border-top: 1px solid var(--pvw-line); background: var(--pvw-surface); }
+.note-panel-tab { display: flex; flex: 1; flex-direction: column; min-height: 0; overflow: hidden; }
+.note-panel-tab > * { flex: 1; min-height: 0; }
+.note-panel-tab[data-tab=ai] { overflow-y: auto; padding: 12px; }
+.note-panel-tab[data-tab=ai] > * { flex: none; }
+.my-notes-compact { display: flex; flex-direction: column; gap: 6px; padding: 10px; }
+.my-notes-compact .notepad { flex: 1; min-height: 0; resize: none; }
 @media (prefers-reduced-motion: reduce) {
   .notes-dot::after, .ai-card { animation: none; }
   .notes-live, .note-row, .notepad, .note-tabs button { transition: none; }
