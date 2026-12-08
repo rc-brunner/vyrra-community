@@ -25,8 +25,8 @@ Competitor details checked in December 2026: [Wispr Flow plans](https://docs.wis
 | --- | --- |
 | iPhone | [App Store](https://apps.apple.com/app/id6793320385) |
 | Android 12 and later | [Google Play](https://play.google.com/store/apps/details?id=com.runnerconcepts.vyrra) or [signed APK preview](https://github.com/rc-brunner/vyrra-community/releases/download/android-v0.1.0-alpha01/Vyrra-Android.apk) |
-| Apple silicon Mac, macOS 13 and later | [Notarized desktop 0.2.4 preview](https://github.com/rc-brunner/vyrra-community/releases/download/macos-v0.2.4/Vyrra-macOS-Apple-Silicon.zip) |
-| Windows, Intel or AMD 64-bit | [Desktop preview and publisher-signing details](https://vyrra.ai/download/#windows) |
+| Apple silicon Mac, macOS 13 and later | [Notarized Mac download and setup](https://vyrra.ai/download/#mac) |
+| Windows, Intel or AMD 64-bit | [Get from Microsoft Store](https://apps.microsoft.com/detail/9NJDX7FRJ1SC) or [standalone EXE and signing information](https://vyrra.ai/download/#windows) |
 | Ubuntu 24.04, Intel or AMD 64-bit | [Ubuntu desktop download (.deb)](https://vyrra.ai/download/#ubuntu) |
 
 On iPhone and desktop, install the speech model once to dictate on your device. Android uses the phone’s on-device speech recognizer and needs a supported language pack.
