@@ -114,6 +114,7 @@ final class KeyboardKeyButton: UIButton {
     var behavior: Behavior = .regular
     var neighborAtPoint: ((CGPoint, UIView) -> KeyboardKeyButton?)?
     var touchActivity: ((Bool) -> Void)?
+    var resolveLetter: ((KeyboardKeyButton?) -> Void)?
     var moveCursor: ((Int) -> Void)?
     var previewChanged: ((KeyboardKeyButton?, Bool) -> Void)?
     var trackpadActivity: ((Bool) -> Void)?
@@ -182,13 +183,15 @@ final class KeyboardKeyButton: UIButton {
         let chosen = candidate
         let shouldInsert = behavior != .delete && cursorMovement == nil
         finishTracking(released: shouldInsert && chosen != nil)
-        if shouldInsert { chosen?.sendActions(for: .touchUpInside) }
+        if let resolveLetter { resolveLetter(shouldInsert ? chosen : nil) }
+        else if shouldInsert { chosen?.sendActions(for: .touchUpInside) }
         touchActivity?(false)
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard trackingFinger else { return }
         finishTracking()
+        resolveLetter?(nil)
         touchActivity?(false)
     }
 
@@ -214,6 +217,7 @@ final class KeyboardKeyButton: UIButton {
     func cancelTrackingTouch() {
         guard trackingFinger else { return }
         finishTracking()
+        resolveLetter?(nil)
         touchActivity?(false)
     }
 
@@ -261,5 +265,69 @@ final class KeyboardTouchRegion: UIView {
             }
             return distance(lhs) < distance(rhs)
         } ?? hit
+    }
+}
+
+
+/// Two-thumb taps can end in the opposite order to their beginnings. Only
+/// overlapping character touches wait for an earlier finger to settle.
+final class KeyboardLetterOrder {
+    private struct Touch {
+        let owner: ObjectIdentifier
+        var resolved = false
+        var action: (() -> Void)?
+    }
+    private var touches: [Touch] = []
+
+    func begin(_ owner: ObjectIdentifier) { touches.append(Touch(owner: owner)) }
+
+    func end(_ owner: ObjectIdentifier, action: (() -> Void)?) {
+        guard let index = touches.firstIndex(where: { $0.owner == owner && !$0.resolved }) else { return }
+        touches[index].resolved = true
+        touches[index].action = action
+        while touches.first?.resolved == true { touches.removeFirst().action?() }
+    }
+
+    func reset() { touches.removeAll() }
+}
+
+/// A single reusable keycap. Keep the stem over the pressed letter even when
+/// the enlarged top is clamped inside the left or right edge of the keyboard.
+final class KeyboardCharacterPreview: UILabel {
+    private var cap = UIBezierPath()
+    private var fill = UIColor.clear
+
+    func configure(text: String, keyWidth: CGFloat, stemCenter: CGFloat, fill: UIColor, ink: UIColor) {
+        self.text = text
+        self.fill = fill
+        textColor = ink
+        let w = bounds.width, h = bounds.height, r: CGFloat = 10
+        let half = min(keyWidth / 2, w / 2 - 4)
+        let l = min(max(stemCenter - half, 1), w - 2 * half - 1)
+        let t = l + 2 * half
+        let path = UIBezierPath()
+        path.move(to: CGPoint(x: r, y: 0))
+        path.addLine(to: CGPoint(x: w-r, y: 0))
+        path.addQuadCurve(to: CGPoint(x: w, y: r), controlPoint: CGPoint(x: w, y: 0))
+        path.addLine(to: CGPoint(x: w, y: h-23))
+        path.addCurve(to: CGPoint(x: t, y: h-5), controlPoint1: CGPoint(x: w, y: h-12),
+                      controlPoint2: CGPoint(x: t, y: h-15))
+        path.addLine(to: CGPoint(x: t, y: h))
+        path.addLine(to: CGPoint(x: l, y: h))
+        path.addLine(to: CGPoint(x: l, y: h-5))
+        path.addCurve(to: CGPoint(x: 0, y: h-23), controlPoint1: CGPoint(x: l, y: h-15),
+                      controlPoint2: CGPoint(x: 0, y: h-12))
+        path.addLine(to: CGPoint(x: 0, y: r))
+        path.addQuadCurve(to: CGPoint(x: r, y: 0), controlPoint: .zero)
+        path.close()
+        cap = path
+        layer.shadowPath = path.cgPath
+        setNeedsDisplay()
+    }
+
+    override func drawText(in rect: CGRect) {
+        fill.setFill()
+        cap.fill()
+        super.drawText(in: CGRect(x: 0, y: 0, width: bounds.width, height: bounds.height - 13))
     }
 }

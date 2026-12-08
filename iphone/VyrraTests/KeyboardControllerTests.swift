@@ -217,7 +217,23 @@ final class KeyboardControllerTests: XCTestCase {
             XCTAssertFalse(preview.isHidden)
             XCTAssertEqual(preview.text, olderFirst ? "J" : "A")
             if olderFirst { j.touchesEnded([last], with: nil) } else { a.touchesEnded([first], with: nil) }
-            XCTAssertEqual(keyboard.host.text.lowercased(), olderFirst ? "aj" : "ja")
+            XCTAssertEqual(keyboard.host.text.lowercased(), "aj")
+        }
+    }
+
+    func testCancellingOneOverlappingLetterKeepsTheOtherAndDismissalDropsQueuedInput() throws {
+        for switchToPanel in [false, true] {
+            let keyboard = keyboard()
+            let a = try XCTUnwrap(keys(keyboard).first { $0.accessibilityLabel == "a" } as? KeyboardKeyButton)
+            let j = try XCTUnwrap(keys(keyboard).first { $0.accessibilityLabel == "j" } as? KeyboardKeyButton)
+            let t1 = KeyboardTestTouch(view: a, point: CGPoint(x: a.bounds.midX, y: a.bounds.midY))
+            let t2 = KeyboardTestTouch(view: j, point: CGPoint(x: j.bounds.midX, y: j.bounds.midY))
+            a.touchesBegan([t1], with: nil)
+            j.touchesBegan([t2], with: nil)
+            j.touchesEnded([t2], with: nil)
+            XCTAssertEqual(keyboard.host.text, "")
+            if switchToPanel { keyboard.viewWillDisappear(false) } else { a.touchesCancelled([t1], with: nil) }
+            XCTAssertEqual(keyboard.host.text.lowercased(), switchToPanel ? "" : "j")
         }
     }
 
