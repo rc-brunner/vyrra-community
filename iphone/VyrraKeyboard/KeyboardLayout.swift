@@ -115,7 +115,7 @@ final class KeyboardKeyButton: UIButton {
     var neighborAtPoint: ((CGPoint, UIView) -> KeyboardKeyButton?)?
     var touchActivity: ((Bool) -> Void)?
     var moveCursor: ((Int) -> Void)?
-    var previewChanged: ((KeyboardKeyButton?) -> Void)?
+    var previewChanged: ((KeyboardKeyButton?, Bool) -> Void)?
     var trackpadActivity: ((Bool) -> Void)?
     private var configurationBeforeTrackpad: UIButton.Configuration?
     var previewText: String?
@@ -148,7 +148,7 @@ final class KeyboardKeyButton: UIButton {
             } else {
                 self.cursorMovement = KeyboardCursorMovement(origin: self.startPoint.x)
                 self.trackpadActivity?(true)
-                self.previewChanged?(nil)
+                self.previewChanged?(nil, false)
             }
         }
         if let timer = holdTimer { RunLoop.main.add(timer, forMode: .common) }
@@ -181,7 +181,7 @@ final class KeyboardKeyButton: UIButton {
         }
         let chosen = candidate
         let shouldInsert = behavior != .delete && cursorMovement == nil
-        finishTracking()
+        finishTracking(released: shouldInsert && chosen != nil)
         if shouldInsert { chosen?.sendActions(for: .touchUpInside) }
         touchActivity?(false)
     }
@@ -217,21 +217,21 @@ final class KeyboardKeyButton: UIButton {
         touchActivity?(false)
     }
 
-    private func setCandidate(_ key: KeyboardKeyButton?) {
+    private func setCandidate(_ key: KeyboardKeyButton?, released: Bool = false) {
         guard candidate !== key else { return }
         candidate?.isHighlighted = false
         candidate = key
         key?.isHighlighted = true
-        previewChanged?(key)
+        previewChanged?(key, released)
     }
 
-    private func finishTracking() {
+    private func finishTracking(released: Bool = false) {
         trackingFinger = false
         holdTimer?.invalidate(); holdTimer = nil
         repeatTimer?.invalidate(); repeatTimer = nil
         if cursorMovement != nil { trackpadActivity?(false) }
         cursorMovement = nil
-        setCandidate(nil)
+        setCandidate(nil, released: released)
     }
 
     deinit { holdTimer?.invalidate(); repeatTimer?.invalidate() }

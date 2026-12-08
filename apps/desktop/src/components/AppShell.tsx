@@ -208,7 +208,7 @@ export function AppShell({
         <main
           id="main-content"
           tabIndex={-1}
-          className="mx-auto min-h-[calc(100dvh-4.15rem)] max-w-[92rem] px-4 py-7 outline-none sm:px-6 sm:py-7 lg:px-8 lg:py-8"
+          className="workspace-opening mx-auto min-h-[calc(100dvh-4.15rem)] max-w-[92rem] px-4 py-7 outline-none sm:px-6 sm:py-7 lg:px-8 lg:py-8"
         >
           {children}
         </main>

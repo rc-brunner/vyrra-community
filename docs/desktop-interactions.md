@@ -29,3 +29,7 @@ The shared feedback curve is `cubic-bezier(.2,.7,.2,1)`. The press curve is `cub
 **Models → Sources & files** opens the pinned upstream files or the installed models folder. Speech files use the name `ggml-<id>.bin`. Qwen imports a folder containing its Q4_K_M GGUF and `tokenizer.json`. Both writing assets must be present. Installation verifies the file lengths and SHA-256 hashes before activation. Restart restores the last chosen speech model. English-only models accept English speech. English translation requires a multilingual, non-Turbo model.
 
 The catalog and speech engine use the same embedded manifest. Whisper weights are MIT licensed and Qwen 2.5 1.5B Instruct is Apache-2.0 licensed. [Whisper files](https://huggingface.co/ggerganov/whisper.cpp/tree/5359861c739e955e79d9a303bcbc70fb988958b1) · [Qwen weights](https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/tree/91cad51170dc346986eccefdc2dd33a9da36ead9) · [Qwen tokenizer](https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct/blob/989aa7980e4cf806f80c7fef2b1adb7bc71aa306/tokenizer.json)
+
+### Opening the workspace
+
+The main window paints at its final size. Its content fades from 68% to full opacity over 180 ms. Only the decorative brand mark moves, by 3 px. A newly opened meeting note fades in over 150 ms. Both use cubic-bezier(.22, 1, .36, 1). Navigation, microphone updates and new transcript words keep the existing surface. Floating recording controls and Reduce Motion skip the entrance. No sound plays and opening a window never requests capture.

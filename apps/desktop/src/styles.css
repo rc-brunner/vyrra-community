@@ -424,3 +424,13 @@ html[data-surface=pill], html[data-surface=pill] body { min-width: 0; min-height
   .notes-dot::after, .ai-card { animation: none; }
   .notes-live, .note-row, .notepad, .note-tabs button { transition: none; }
 }
+
+/* The persistent workspace brightens once. Geometry and tab targets keep their
+   final positions from first paint. Only the decorative brand mark travels. */
+@keyframes workspace-open { from { opacity: .68; } to { opacity: 1; } }
+@keyframes brand-settle { from { transform: translateY(3px); } to { transform: translateY(0); } }
+@media (prefers-reduced-motion: no-preference) {
+  .workspace-opening { animation: workspace-open 180ms cubic-bezier(.22, 1, .36, 1); }
+  .workspace-brand-mark { animation: brand-settle 180ms cubic-bezier(.22, 1, .36, 1); }
+  .note-grid { animation: workspace-open 150ms cubic-bezier(.22, 1, .36, 1); }
+}
