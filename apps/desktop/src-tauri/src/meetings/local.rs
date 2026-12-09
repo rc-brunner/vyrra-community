@@ -11,7 +11,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use tauri::{AppHandle, Manager, PhysicalPosition};
+use tauri::{AppHandle, Manager};
 
 /// Every application's sound output except Vyrra's own.
 pub const SYSTEM: &str = "system";
@@ -164,46 +164,6 @@ fn launch(url: &str, source: &str) -> Result<()> {
         let _ = source;
         open::that_detached(url).map_err(|_| "The meeting link could not be opened.")
     }
-}
-
-/// Whether the notes pill has been put in its corner since Vyrra opened.
-static PILL_PLACED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-/// The always-on-top notes pill first sits in the top-right corner, clear of the dictation
-/// indicator. After that it stays wherever the user drags it, for as long as Vyrra runs.
-fn show_indicator(app: &AppHandle) -> Result<()> {
-    let panel = app
-        .get_webview_window("meeting-indicator")
-        .ok_or("The meeting indicator is unavailable.")?;
-    let monitor = panel
-        .current_monitor()
-        .ok()
-        .flatten()
-        .or_else(|| app.primary_monitor().ok().flatten());
-    if let Some(monitor) = monitor
-        && !PILL_PLACED.load(std::sync::atomic::Ordering::Acquire)
-    {
-        let frame = monitor.work_area();
-        let scale = monitor.scale_factor();
-        let width = panel
-            .outer_size()
-            .map(|size| size.width as i32)
-            .unwrap_or((340.0 * scale) as i32);
-        // The window has a clear edge 10 points wide around the pill, so the pill itself ends up 14
-        // points from the screen's edges.
-        let margin = (4.0 * scale) as i32;
-        if panel
-            .set_position(PhysicalPosition::new(
-                frame.position.x + frame.size.width as i32 - width - margin,
-                frame.position.y + margin,
-            ))
-            .is_ok()
-        {
-            PILL_PLACED.store(true, std::sync::atomic::Ordering::Release);
-        }
-    }
-    panel
-        .show()
-        .map_err(|_| "The visible meeting indicator could not open.")
 }
 
 /// A stretch of one speaker's audio, placed in recorded time.
@@ -908,11 +868,12 @@ impl<T: Sound> Side<T> {
 
 pub fn run(app: &AppHandle, state: &Meetings, plan: &Plan) -> Result<()> {
     let decoder = app.state::<Dictation>().meeting_decoder()?;
-    show_indicator(app)?;
+    // The notes open in their floating window, with Stop, before capture starts.
+    super::show_live_panel(app, &plan.key, plan.adhoc);
     let key = plan.key.as_str();
     if !plan.adhoc && !plan.event.url.is_empty() {
         launch(&plan.event.url, &plan.source)?;
-        // Wait for the chosen application to open. The always-on-top stop control is already visible.
+        // Wait for the chosen application to open. The floating notes, with Stop, are already open.
         for _ in 0..12 {
             if state.stop.load(Ordering::Acquire) {
                 return Ok(());

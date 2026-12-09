@@ -39,23 +39,6 @@
         "alwaysOnTop": true,
         "visibleOnAllWorkspaces": true,
         "skipTaskbar": true
-      },
-      {
-        "label": "meeting-indicator",
-        "url": "index.html#/meeting-indicator",
-        "title": "Vyrra meeting notes",
-        "width": 340,
-        "height": 64,
-        "resizable": false,
-        "visible": false,
-        "focus": false,
-        "focusable": false,
-        "decorations": false,
-        "transparent": true,
-        "shadow": false,
-        "alwaysOnTop": true,
-        "visibleOnAllWorkspaces": true,
-        "skipTaskbar": true
       }
     ],
     "security": {

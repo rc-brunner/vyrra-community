@@ -2,10 +2,10 @@ import { useState } from "react";
 import { NotebookPen } from "lucide-react";
 import { cn } from "../lib/cn";
 import { message } from "../lib/dictation";
-import { beginNotes, clock, liveLabel, useLiveNotes } from "../lib/meetings";
+import { clock, liveLabel, openNotePanel, startNotes, useLiveNotes } from "../lib/meetings";
 import { isNativeDesktop } from "../lib/native";
 
-/** One click from anywhere: starts notes, or returns to the notes being taken. */
+/** One click from anywhere: starts notes, or brings back the floating notes being taken. */
 export function StartNotes({ compact = false }: { compact?: boolean }) {
   const live = useLiveNotes();
   const native = isNativeDesktop();
@@ -17,6 +17,13 @@ export function StartNotes({ compact = false }: { compact?: boolean }) {
         href={`#/meetings/${live.key}`}
         className={cn("notes-live", compact && "notes-live-compact")}
         aria-label={`${liveLabel(live)}, ${clock(live.elapsedMs)}. Open notes`}
+        onClick={(event) => {
+          if (!native) return;
+          event.preventDefault();
+          void openNotePanel(live.key).catch(() => {
+            window.location.hash = `/meetings/${live.key}`;
+          });
+        }}
       >
         <span className="notes-dot" data-paused={live.paused} data-warn={live.micOnly} aria-hidden="true" />
         {!compact && <span className="min-w-0 flex-1 truncate">{liveLabel(live)}</span>}
@@ -33,7 +40,7 @@ export function StartNotes({ compact = false }: { compact?: boolean }) {
         onClick={() => {
           setBusy(true);
           setError("");
-          beginNotes()
+          startNotes()
             .catch((e: unknown) => {
               setError(message(e));
               window.location.hash = "/meetings";

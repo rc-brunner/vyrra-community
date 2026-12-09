@@ -3,9 +3,9 @@ import { invoke } from "@tauri-apps/api/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { LiveNotes, MeetingPlan, MeetingView } from "../lib/meetings";
-import { MeetingIndicator } from "../pages/MeetingsPage";
 import { MyNotes } from "./MeetingNote";
 import { NotePanel } from "./NotePanel";
+import { RecordingIndicator } from "./RecordingIndicator";
 import { StartNotes } from "./StartNotes";
 
 vi.mock("@tauri-apps/api/core", () => ({
@@ -122,42 +122,60 @@ describe("the floating notes window", () => {
   });
 });
 
-describe("the notes pill", () => {
-  it("moves by its body and opens the floating notes from its button", async () => {
-    render(<MeetingIndicator />);
-    const open = await screen.findByRole("button", { name: "Open notes" });
+describe("the dictation pill", () => {
+  it("moves by its body while its buttons still click", async () => {
+    answers.dictation_status = {
+      phase: "listening",
+      model: "ready",
+      elapsedMs: 1_000,
+      level: 0.3,
+      text: "",
+      revision: 1,
+      error: null,
+      delivery: null,
+    };
+    render(<RecordingIndicator />);
+    const finish = await screen.findByRole("button", { name: "Finish dictation" });
 
     // The whole pill is a drag handle; only its buttons click.
     expect(screen.getByRole("main")).toHaveAttribute("data-tauri-drag-region", "deep");
-    expect(screen.getByText("Taking notes").closest("button")).toBeNull();
-    expect(screen.getByRole("button", { name: "Pause notes" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Stop notes" })).toBeInTheDocument();
+    expect(screen.getByText("Listening").closest("button")).toBeNull();
 
-    fireEvent.click(open);
-    await vi.waitFor(() => expect(calls("meeting_panel")).toEqual([["meeting_panel", { key }]]));
+    fireEvent.click(finish);
+    await vi.waitFor(() =>
+      expect(calls("dictation_action")).toEqual([["dictation_action", { action: "finish" }]]),
+    );
   });
 });
 
 describe("starting notes", () => {
-  it("opens them in the floating window and leaves the main window where it is", async () => {
+  it("starts them and leaves the main window where it is, for Vyrra to open the floating notes", async () => {
     answers.meeting_active = null;
     answers.meeting_start = key;
     window.location.hash = "#/capture";
     render(<StartNotes />);
 
     fireEvent.click(await screen.findByRole("button", { name: "Start notes" }));
+    await vi.waitFor(() => expect(calls("meeting_start")).toHaveLength(1));
+    expect(calls("meeting_panel")).toEqual([]);
+    expect(window.location.hash).toBe("#/capture");
+  });
+
+  it("brings the floating notes back from the timer while notes run", async () => {
+    window.location.hash = "#/capture";
+    render(<StartNotes />);
+
+    fireEvent.click(await screen.findByRole("link", { name: /^Taking notes, / }));
     await vi.waitFor(() => expect(calls("meeting_panel")).toEqual([["meeting_panel", { key }]]));
     expect(window.location.hash).toBe("#/capture");
   });
 
   it("shows the note in the main window when the floating window can't open", async () => {
-    answers.meeting_active = null;
-    answers.meeting_start = key;
     answers.meeting_panel = new Error("The notes window could not open.");
     window.location.hash = "#/capture";
     render(<StartNotes />);
 
-    fireEvent.click(await screen.findByRole("button", { name: "Start notes" }));
+    fireEvent.click(await screen.findByRole("link", { name: /^Taking notes, / }));
     await vi.waitFor(() => expect(window.location.hash).toBe(`#/meetings/${key}`));
   });
 });

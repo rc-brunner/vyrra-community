@@ -484,9 +484,6 @@ impl Meetings {
                 }
                 Ok(())
             });
-            if let Some(panel) = app.get_webview_window("meeting-indicator") {
-                let _ = panel.hide();
-            }
             *state.live.lock().unwrap_or_else(|p| p.into_inner()) = None;
             *state.active.lock().unwrap_or_else(|p| p.into_inner()) = None;
             // An app that is quitting has no time to write notes. They can be asked for later.
@@ -1117,10 +1114,10 @@ pub const PANEL: &str = "notes";
 const PANEL_WIDTH: f64 = 420.0;
 const PANEL_HEIGHT: f64 = 720.0;
 const PANEL_MARGIN: f64 = 14.0;
-/// Where the floating notes first open: along the right edge of the screen the pill is on, under the pill.
+/// Where the floating notes first open: the top right of the screen the main window is on.
 fn panel_frame(app: &AppHandle) -> Option<(f64, f64, f64)> {
-    let pill = app.get_webview_window("meeting-indicator");
-    let monitor = pill
+    let monitor = app
+        .get_webview_window("main")
         .and_then(|w| w.current_monitor().ok().flatten())
         .or_else(|| app.primary_monitor().ok().flatten())?;
     let scale = monitor.scale_factor();
@@ -1133,24 +1130,22 @@ fn panel_frame(app: &AppHandle) -> Option<(f64, f64, f64)> {
         area.size.width as f64 / scale,
         area.size.height as f64 / scale,
     );
-    // The pill is 64 points tall and sits at the top of the screen.
-    let y = top + PANEL_MARGIN + 64.0;
-    let room = height - (y - top) - PANEL_MARGIN;
     Some((
         left + width - PANEL_WIDTH - PANEL_MARGIN,
-        y,
-        room.clamp(420.0, PANEL_HEIGHT),
+        top + PANEL_MARGIN,
+        (height - 2.0 * PANEL_MARGIN).clamp(420.0, PANEL_HEIGHT),
     ))
 }
-/// Opens one note in a window of its own: the live transcript, your notes and questions, which
-/// stays above other windows and can be moved anywhere on the desktop. Closing it only hides it, so
-/// it opens again where it was left. It is async because building a window inside a synchronous
-/// command deadlocks on Windows.
-#[tauri::command]
-pub async fn meeting_panel(app: AppHandle, key: String) -> Result<()> {
+/// One opening of the floating notes at a time, so notes starting and a click can't both build it.
+static PANEL_OPENING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+/// Shows one note in the floating window, building the window the first time. With `focus` it
+/// comes to the front; without, it appears above other windows and leaves the keyboard where it was.
+/// Never call it on the main thread: building the window waits for the main thread.
+fn open_panel(app: &AppHandle, key: &str, focus: bool) -> Result<()> {
     if key.len() != 64 || !key.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err("Unknown meeting.");
     }
+    let _opening = PANEL_OPENING.lock().unwrap_or_else(|p| p.into_inner());
     let route = format!("#/note-panel/{key}");
     if let Some(window) = app.get_webview_window(PANEL) {
         window
@@ -1158,11 +1153,13 @@ pub async fn meeting_panel(app: AppHandle, key: String) -> Result<()> {
             .map_err(|_| "The notes could not be opened.")?;
         let _ = window.unminimize();
         let _ = window.show();
-        let _ = window.set_focus();
+        if focus {
+            let _ = window.set_focus();
+        }
         return Ok(());
     }
     let mut builder = tauri::WebviewWindowBuilder::new(
-        &app,
+        app,
         PANEL,
         tauri::WebviewUrl::App(format!("index.html{route}").into()),
     )
@@ -1170,15 +1167,34 @@ pub async fn meeting_panel(app: AppHandle, key: String) -> Result<()> {
     .inner_size(PANEL_WIDTH, PANEL_HEIGHT)
     .min_inner_size(340.0, 420.0)
     .always_on_top(true)
-    .visible_on_all_workspaces(true);
-    if let Some((x, y, height)) = panel_frame(&app) {
+    .visible_on_all_workspaces(true)
+    .focused(focus);
+    if let Some((x, y, height)) = panel_frame(app) {
         builder = builder.position(x, y).inner_size(PANEL_WIDTH, height);
     }
     let window = builder
         .build()
         .map_err(|_| "The notes window could not open.")?;
-    let _ = window.set_focus();
+    if focus {
+        let _ = window.set_focus();
+    }
     Ok(())
+}
+/// Opens the floating notes as their capture starts, on the capture's own thread. Notes started in
+/// Vyrra come to the front; scheduled notes leave the call in front. If the window can't open,
+/// notes started in Vyrra show in the main window instead.
+fn show_live_panel(app: &AppHandle, key: &str, focus: bool) {
+    if open_panel(app, key, focus).is_err() && focus {
+        let _ = meeting_focus(app.clone(), Some(key.to_string()));
+    }
+}
+/// Opens one note in a window of its own: the live transcript, your notes and questions, which
+/// stays above other windows and can be moved anywhere on the desktop. Closing it only hides it, so
+/// it opens again where it was left. It is async because building a window inside a synchronous
+/// command deadlocks on Windows, and on macOS a synchronous command runs on the main thread.
+#[tauri::command]
+pub async fn meeting_panel(app: AppHandle, key: String) -> Result<()> {
+    open_panel(&app, &key, true)
 }
 /// Keeps the floating notes above other windows and on every desktop, or lets them be an ordinary window.
 #[tauri::command]

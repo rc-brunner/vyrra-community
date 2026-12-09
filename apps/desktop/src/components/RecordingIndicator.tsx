@@ -18,7 +18,7 @@ export function RecordingIndicator() {
           : "Ready",
   };
   return (
-    <main className="dictation-pill">
+    <main className="dictation-pill" data-tauri-drag-region="deep">
       <span aria-hidden="true" className="mini-wave">{[.45,.85,.58,1,.52].map((weight,i)=><i key={i} style={{height: `${3+22*weight*Math.sqrt(state.level)}px`}}/>)}</span>
       <span role="status" className="min-w-0 flex-1 text-sm font-semibold">
         {labels[state.phase]}

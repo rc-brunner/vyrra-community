@@ -61,9 +61,6 @@ pub fn run() {
                 if let Some(state) = window.try_state::<meetings::Meetings>() {
                     state.shutdown();
                 }
-                if let Some(panel) = window.get_webview_window("meeting-indicator") {
-                    let _ = panel.destroy();
-                }
                 if let Some(panel) = window.get_webview_window(meetings::PANEL) {
                     let _ = panel.destroy();
                 }

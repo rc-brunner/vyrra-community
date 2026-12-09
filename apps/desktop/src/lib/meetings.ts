@@ -95,19 +95,6 @@ export const meetingNote = (key: string) => invoke<MeetingView>("meeting_note", 
 export const openNotePanel = (key: string) => invoke<void>("meeting_panel", { key });
 /** Keeps the floating notes above other windows and on every desktop, or lets them go behind. */
 export const pinNotePanel = (on: boolean) => invoke<void>("meeting_panel_pin", { on });
-/**
- * Starts notes and opens them in the floating notes window. If that window can't open, the main
- * window shows the note instead.
- */
-export async function beginNotes(title?: string, event?: MeetingEvent) {
-  const key = await startNotes(title, event);
-  try {
-    await openNotePanel(key);
-  } catch {
-    window.location.hash = `/meetings/${key}`;
-  }
-  return key;
-}
 export const openMeetingLink = (url: string) => invoke<void>("meeting_open_link", { url });
 /** Has macOS ask again for system audio, then opens the setting. Clears a stale entry first. */
 export const repairSystemAudio = () => invoke<void>("meeting_repair_audio");

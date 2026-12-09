@@ -14,7 +14,7 @@ If you choose **Download speech model** or install the optional writing model on
 
 ## Meeting notes
 
-You choose the calendar invitations to import and the calls to schedule. For local notes on Windows, Vyrra opens the selected meeting link and captures your microphone and Windows system output. This can include sound from other apps. Tell the people in the call before capture starts. The floating stop control ends capture. The local transcript and any summary made with the local writing model stay on your computer.
+You choose the calendar invitations to import and the calls to schedule. For local notes on Windows, Vyrra opens the selected meeting link and captures your microphone and Windows system output. This can include sound from other apps. Tell the people in the call before capture starts. **Stop** in the floating notes window ends capture. The local transcript and any summary made with the local writing model stay on your computer.
 
 If you choose a self-hosted participant, Vyrra sends the meeting link, scheduled time, participant name and picture to the server you configure. The participant requests captions from the meeting service. Vyrra can retrieve the transcript and notes from that server. Windows Credential Manager stores the server API key. Deleting local notes removes the copy on your PC. The server operator controls the server copy, and the meeting provider applies its own privacy practices. [Meeting settings and controls](meetings.md)
 
