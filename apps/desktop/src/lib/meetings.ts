@@ -89,6 +89,12 @@ export const askMeeting = (key: string, question: string) =>
 export const upcomingMeetings = (prompt: boolean) =>
   invoke<MeetingEvent[]>("meeting_upcoming", { prompt });
 export const focusMeeting = (key: string | null) => invoke<void>("meeting_focus", { key });
+/** One note and what its page needs, without the other notes. The floating notes read it every second. */
+export const meetingNote = (key: string) => invoke<MeetingView>("meeting_note", { key });
+/** Opens one note in its own window, which floats above the call and can be moved anywhere. */
+export const openNotePanel = (key: string) => invoke<void>("meeting_panel", { key });
+/** Keeps the floating notes above other windows and on every desktop, or lets them go behind. */
+export const pinNotePanel = (on: boolean) => invoke<void>("meeting_panel_pin", { on });
 export const openMeetingLink = (url: string) => invoke<void>("meeting_open_link", { url });
 /** Has macOS ask again for system audio, then opens the setting. Clears a stale entry first. */
 export const repairSystemAudio = () => invoke<void>("meeting_repair_audio");

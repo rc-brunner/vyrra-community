@@ -48,13 +48,20 @@ pub fn run() {
         .manage(native_state)
         .on_window_event(|window, event| {
             use tauri::Manager;
+            if window.label() == meetings::PANEL
+                && let tauri::WindowEvent::CloseRequested { api, .. } = event
+            {
+                api.prevent_close();
+                let _ = window.hide();
+                return;
+            }
             if window.label() == "main"
                 && matches!(event, tauri::WindowEvent::CloseRequested { .. })
             {
                 if let Some(state) = window.try_state::<meetings::Meetings>() {
                     state.shutdown();
                 }
-                if let Some(panel) = window.get_webview_window("meeting-indicator") {
+                if let Some(panel) = window.get_webview_window(meetings::PANEL) {
                     let _ = panel.destroy();
                 }
                 if let Some(state) = window.try_state::<dictation::Dictation>() {
@@ -91,6 +98,9 @@ pub fn run() {
             meetings::meeting_summarize,
             meetings::meeting_ask,
             meetings::meeting_focus,
+            meetings::meeting_note,
+            meetings::meeting_panel,
+            meetings::meeting_panel_pin,
             meetings::meeting_open_link,
             meetings::meeting_open_settings,
             meetings::meeting_repair_audio,

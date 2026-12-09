@@ -5,7 +5,7 @@
   "windows": [
     "main",
     "indicator",
-    "meeting-indicator"
+    "notes"
   ],
   "permissions": [
     "core:default"

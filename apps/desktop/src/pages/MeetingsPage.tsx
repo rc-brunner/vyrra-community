@@ -25,7 +25,6 @@ import {
   calendarCalls,
   clock,
   duration,
-  focusMeeting,
   isFinal,
   liveLabel,
   meetings,
@@ -322,10 +321,7 @@ function StartCard({ view, onStarted }: { view: MeetingView | undefined; onStart
               setBusy(true);
               setError("");
               startNotes()
-                .then((key) => {
-                  onStarted();
-                  window.location.hash = `/meetings/${key}`;
-                })
+                .then(() => onStarted())
                 .catch((e: unknown) => setError(message(e)))
                 .finally(() => setBusy(false));
             }}
@@ -446,9 +442,6 @@ function ComingUp({ view }: { view: MeetingView }) {
                     setBusy(e.uid);
                     setError("");
                     startNotes(undefined, e)
-                      .then((key) => {
-                        window.location.hash = `/meetings/${key}`;
-                      })
                       .catch((err: unknown) => setError(message(err)))
                       .finally(() => setBusy(""));
                   }}
@@ -661,52 +654,3 @@ export function MeetingsPage() {
   );
 }
 
-/** The always-on-top pill shown while notes are being taken. */
-export function MeetingIndicator() {
-  const live = useLiveNotes();
-  const level = live ? Math.max(live.me, live.them) : 0;
-  const label = live ? liveLabel(live) : "Notes saved";
-  const micOnly = Boolean(live?.micOnly);
-  return (
-    <main className="meeting-pill">
-      <button
-        type="button"
-        className="meeting-pill-open"
-        aria-label={micOnly ? "Open meeting notes. Only your microphone is being recorded." : "Open meeting notes"}
-        title={micOnly ? "Vyrra can only hear your microphone. Open the note to see why." : undefined}
-        onClick={() => void focusMeeting(live?.key ?? null).catch(() => {})}
-      >
-        <span className="notes-dot" data-paused={!live || live.paused} data-warn={micOnly} aria-hidden="true" />
-        <span role="status" className="min-w-0 truncate text-sm font-semibold">
-          {label}
-        </span>
-        {live && <span className="font-mono text-xs tabular-nums text-ink-soft">{clock(live.elapsedMs)}</span>}
-      </button>
-      <span aria-hidden="true" className="mini-wave">
-        {[0.45, 0.85, 0.58, 1, 0.52].map((weight, i) => (
-          <i key={i} style={{ height: `${3 + 18 * weight * Math.sqrt(live?.paused ? 0 : level)}px` }} />
-        ))}
-      </span>
-      {live && live.phase !== "processing" && (
-        <>
-          <button
-            type="button"
-            className="meeting-pill-icon"
-            aria-label={live.paused ? "Resume notes" : "Pause notes"}
-            onClick={() => void pauseNotes(!live.paused).catch(() => {})}
-          >
-            {live.paused ? <Play size={15} /> : <Pause size={15} />}
-          </button>
-          <button
-            type="button"
-            className="meeting-pill-icon meeting-pill-stop"
-            aria-label="Stop notes"
-            onClick={() => void stopNotes().catch(() => {})}
-          >
-            <Square size={12} fill="currentColor" />
-          </button>
-        </>
-      )}
-    </main>
-  );
-}

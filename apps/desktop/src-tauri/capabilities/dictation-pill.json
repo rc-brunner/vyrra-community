@@ -1,0 +1,11 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "dictation-pill",
+  "description": "Lets the dictation pill be dragged anywhere on the screen.",
+  "windows": [
+    "indicator"
+  ],
+  "permissions": [
+    "core:window:allow-start-dragging"
+  ]
+}

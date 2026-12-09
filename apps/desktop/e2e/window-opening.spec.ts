@@ -23,7 +23,7 @@ test("reduced motion and floating recording controls skip the entrance", async (
   await page.goto("/");
   await expect(page.locator("main")).toHaveCSS("animation-name", "none");
   await page.emulateMedia({ reducedMotion: "no-preference" });
-  for (const hash of ["recording-indicator", "meeting-indicator"]) {
+  for (const hash of ["recording-indicator"]) {
     await page.goto("about:blank");
     await page.goto("/#/" + hash);
     await expect(page.locator("html")).toHaveAttribute("data-surface", "pill");
