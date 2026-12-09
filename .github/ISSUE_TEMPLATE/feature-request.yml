@@ -1,0 +1,27 @@
+name: Request a feature
+description: Tell the Vyrra team what you want to do.
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Requests are public. [Browse existing ideas](https://vyrra.ai/feedback/) and give a thumbs-up to one you share. For a private note, email [support@vyrra.ai](mailto:support@vyrra.ai).
+  - type: textarea
+    id: use-case
+    attributes:
+      label: What would you like to do with Vyrra?
+      description: A short example helps us understand when this would be useful. Use made-up text.
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Where would you use it?
+      multiple: true
+      options:
+        - Mac
+        - Windows
+        - Ubuntu
+        - iPhone
+        - Android
+        - Website
