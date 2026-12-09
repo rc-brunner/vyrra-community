@@ -18,19 +18,34 @@ fn keys() -> [Shortcut; 2] {
     ]
 }
 
+/// Whether the dictation pill has been put in its place since Vyrra opened.
+static PLACED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The dictation pill first sits at the bottom middle of the screen. After that it stays wherever
+/// the user drags it, for as long as Vyrra runs.
 fn show_indicator(app: &AppHandle) -> Result<()> {
     let panel = app
         .get_webview_window("indicator")
         .ok_or("The recording indicator is unavailable.")?;
-    if let Ok(Some(monitor)) = panel.current_monitor() {
+    if !PLACED.load(std::sync::atomic::Ordering::Acquire)
+        && let Ok(Some(monitor)) = panel.current_monitor()
+    {
         let frame = monitor.work_area();
         let scale = monitor.scale_factor();
-        let width = (254.0 * scale) as i32;
-        let bottom = (86.0 * scale) as i32;
-        let _ = panel.set_position(PhysicalPosition::new(
-            frame.position.x + (frame.size.width as i32 - width) / 2,
-            frame.position.y + frame.size.height as i32 - bottom,
-        ));
+        let width = panel
+            .outer_size()
+            .map(|size| size.width as i32)
+            .unwrap_or((274.0 * scale) as i32);
+        // The pill sits 10 points inside its window, 26 points above the bottom of the screen.
+        let bottom = (80.0 * scale) as i32;
+        if panel
+            .set_position(PhysicalPosition::new(
+                frame.position.x + (frame.size.width as i32 - width) / 2,
+                frame.position.y + frame.size.height as i32 - bottom,
+            ))
+            .is_ok()
+        {
+            PLACED.store(true, std::sync::atomic::Ordering::Release);
+        }
     }
     panel
         .show()

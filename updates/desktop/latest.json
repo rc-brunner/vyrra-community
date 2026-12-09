@@ -1,11 +1,11 @@
 {
-  "version": "0.2.4",
-  "notes": "A gentler window opening, improved local dictation, and recovery when meeting audio drops.",
-  "pub_date": "2026-12-08T02:13:26Z",
+  "version": "0.2.5",
+  "notes": "Meeting notes now open in a window of their own that floats over the call: drag it anywhere, resize it, and read the live transcript with Pause and Stop at the top and My notes and Ask below. Closing it leaves notes running, and the timer in the sidebar brings it back. Meeting notes no longer show a separate pill. The dictation pill is a rounded capsule you can drag anywhere, and it stays where you put it. New in 0.2.4: a gentler window opening, improved local dictation, and recovery when meeting audio drops.",
+  "pub_date": "2026-12-09T00:50:40Z",
   "platforms": {
     "darwin-aarch64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTRjNtYkRGMVFxSGNvQVJDSmVISjdQc3dJT0g2M3hubVBESVhGNHQzUk1CczVhaXpTcTk5VnBzUHYxb3F0VER4QUVIY283VzMxcHFNdWp1ZHBhbXBRNW9PcmtuRTlqbWd3PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2Njk2MDA2CWZpbGU6VnlycmEtRGVza3RvcC1tYWNPUy1BcHBsZS1TaWxpY29uLmFwcC50YXIuZ3oKaWNVQnhHNDRhcS81cWVzZUcxQ3EyNGp3ZGhod3hQbWhlamFlQ0V0ZW5NZkZCeWhQVXk2MW1ZN1l3RE9XL3BFK04wK2I0UDZaakcxOEgzWVFYaDRPQ1E9PQo=",
-      "url": "https://github.com/rc-brunner/vyrra-community/releases/download/macos-v0.2.4/Vyrra-Desktop-macOS-Apple-Silicon.app.tar.gz"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTRjNtYkRGMVFxSFNJSVU2WXowSElRMExZZzVxeHEvWTdoN1lJZHA4RDZ4YmV6L3JrejFWdGxLYVJNS1BaRzREMEQ1OVFqeTBPMzFKTHBLdlZDOU1XT0luVWs5eFBTaUFNPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2Nzc3NDM5CWZpbGU6VnlycmEtRGVza3RvcC1tYWNPUy1BcHBsZS1TaWxpY29uLmFwcC50YXIuZ3oKSWxCYWZYRnBsdEhCS01na3BJSkV0UzFHTkZPNnM2eFhldEZmQmJnaFF1L0UxYmxHU1F5djU1M0NTcFJRWmo5QnlZZ2hjM0RqQWxJeSs0VjJ5K215Qmc9PQo=",
+      "url": "https://github.com/rc-brunner/vyrra-community/releases/download/macos-v0.2.5/Vyrra-Desktop-macOS-Apple-Silicon.app.tar.gz"
     }
   }
 }
