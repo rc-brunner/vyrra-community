@@ -1,0 +1,31 @@
+name: Report a bug
+description: Help the Vyrra team reproduce a problem.
+labels: ["bug"]
+assignees: ["rc-brunner"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This report will be public. Use a made-up phrase and leave out recordings, meeting details and personal text. For a private report, email [support@vyrra.ai](mailto:support@vyrra.ai).
+  - type: textarea
+    id: behavior
+    attributes:
+      label: What happened?
+      description: What did you do, what did you expect, and what happened instead?
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Where did it happen?
+      options:
+        - Mac
+        - Windows
+        - Ubuntu
+        - iPhone
+        - Android
+        - Website
+  - type: input
+    id: version
+    attributes:
+      label: App and operating system versions, if known

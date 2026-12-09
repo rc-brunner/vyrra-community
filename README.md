@@ -33,6 +33,10 @@ On iPhone and desktop, install the speech model once to dictate on your device. 
 
 The Mac app updates itself from 0.2.0 on: choose **Update available** in the sidebar when it appears. If you have 0.1, download the current version once. Keep **Vyrra Desktop** in your Applications folder and open it from there, so it can replace itself when it updates. [How desktop updates work](docs/desktop-updates.md). If you install the direct Android APK, use GitHub for updates. The Google Play edition uses a different signing certificate. On Linux, copy transcripts from the library. See the [Ubuntu download and installation instructions](https://vyrra.ai/download/#ubuntu).
 
+## Feedback
+
+[Browse feature requests and vote](https://vyrra.ai/feedback/), [report a bug](https://github.com/rc-brunner/vyrra-community/issues/new?template=bug-report.yml), or email [support@vyrra.ai](mailto:support@vyrra.ai) privately. Use made-up examples in public reports.
+
 ## Desktop
 
 The desktop app includes a microphone, push-to-talk and hands-free shortcuts, WAV import, a personal dictionary, spoken snippets, and an editable local transcript library. Allow macOS microphone access for dictation and Accessibility access for insertion into other apps. A transcript remains available to copy when insertion is unavailable.
