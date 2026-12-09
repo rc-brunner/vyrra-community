@@ -24,6 +24,8 @@ async function catalog(page: Page) {
           args: { id: string; offline?: boolean },
         ) => {
           switch (cmd) {
+            case "first_run_required":
+              return false;
             case "dictation_models":
               return structuredClone(speech);
             case "writing_status":

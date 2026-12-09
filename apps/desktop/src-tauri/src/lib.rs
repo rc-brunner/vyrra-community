@@ -1,4 +1,5 @@
 mod dictation;
+mod first_run;
 mod json_file;
 mod meetings;
 mod native;
@@ -73,6 +74,7 @@ pub fn run() {
             }
         })
         .setup(move |app| {
+            first_run::initialize(app.handle());
             shortcuts::initialize_native_shortcuts(app.handle(), &startup_state);
             dictation::setup(app.handle())?;
             meetings::setup(app.handle())?;
@@ -106,6 +108,9 @@ pub fn run() {
             meetings::meeting_repair_audio,
             meetings::meeting_audio_access,
             runtime_status,
+            first_run::first_run_required,
+            first_run::first_run_complete,
+            first_run::first_run_microphone,
             native::open_feedback_board,
             native_permission_status,
             request_native_permission,
