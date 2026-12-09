@@ -97,6 +97,12 @@ export function isNativeDesktop() {
   return isTauri();
 }
 
+export const feedbackBoardURL = "https://vyrra.ai/feedback/";
+
+export function openFeedbackBoard(): Promise<void> {
+  return invoke<void>("open_feedback_board");
+}
+
 export async function getNativeRuntimeStatus(): Promise<NativeRuntimeStatus> {
   if (!isNativeDesktop()) return BROWSER_RUNTIME_STATUS;
   return invoke<NativeRuntimeStatus>("runtime_status");

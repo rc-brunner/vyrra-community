@@ -33,3 +33,5 @@ The catalog and speech engine use the same embedded manifest. Whisper weights ar
 ### Opening the workspace
 
 The main window paints at its final size. Its content fades from 68% to full opacity over 180 ms. Only the decorative brand mark moves, by 3 px. A newly opened meeting note fades in over 150 ms. Both use cubic-bezier(.22, 1, .36, 1). Navigation, microphone updates and new transcript words keep the existing surface. Floating recording controls and Reduce Motion skip the entrance. No sound plays and opening a window never requests capture.
+
+**Settings → Feedback** opens the public Vyrra feedback board in the default browser. The native command takes no arguments and opens a fixed address. If the browser cannot open, Settings shows the board address and private support email.

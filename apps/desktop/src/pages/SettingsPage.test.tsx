@@ -1,6 +1,6 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   ACCENT_STORAGE_KEY,
@@ -10,9 +10,34 @@ import {
   WAVEFORM_SENSITIVITY_STORAGE_KEY,
   WAVEFORM_STORAGE_KEY,
 } from "../lib/waveform";
+import * as native from "../lib/native";
 import { SettingsPage } from "./SettingsPage";
 
 describe("release settings", () => {
+  it("links directly to public feedback in the browser preview", () => {
+    render(<SettingsPage />);
+    expect(screen.getByRole("link", { name: "Feedback" })).toHaveAttribute("href", "https://vyrra.ai/feedback/");
+  });
+
+  it("opens feedback from the keyboard and gives a private contact if the browser fails", async () => {
+    const runtime = vi.spyOn(native, "isNativeDesktop").mockReturnValue(true);
+    const launch = vi.spyOn(native, "openFeedbackBoard").mockRejectedValueOnce(new Error("No browser")).mockResolvedValueOnce();
+    try {
+      const user = userEvent.setup();
+      render(<SettingsPage />);
+      const link = screen.getByRole("link", { name: "Feedback" });
+      link.focus();
+      await user.keyboard("{Enter}");
+      expect(launch).toHaveBeenCalledWith();
+      expect(await screen.findByText(/support@vyrra.ai/)).toBeVisible();
+      await user.click(link);
+      expect(screen.queryByText(/support@vyrra.ai/)).toBeNull();
+    } finally {
+      runtime.mockRestore();
+      launch.mockRestore();
+    }
+  });
+
   beforeEach(() => {
     window.location.hash = "#/settings/appearance";
     window.localStorage.clear();
@@ -80,7 +105,7 @@ describe("release settings", () => {
     const navigation = screen.getByRole("navigation", {
       name: "Settings sections",
     });
-    expect(navigation.querySelectorAll("a")).toHaveLength(6);
+    expect(navigation.querySelectorAll('a[href^="#/settings/"]')).toHaveLength(6);
     expect(screen.getByRole("link", { name: "Dictation" })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Shortcuts" }))
       .toBeInTheDocument();

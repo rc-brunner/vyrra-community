@@ -75,6 +75,15 @@ impl NativeCommandError {
     }
 }
 
+/// Opens the public feedback board without appending device, session or transcript data.
+#[tauri::command]
+pub async fn open_feedback_board() -> Result<(), &'static str> {
+    tauri::async_runtime::spawn_blocking(|| open::that("https://vyrra.ai/feedback/"))
+        .await
+        .map_err(|_| "Could not launch the browser.")?
+        .map_err(|_| "Could not open the feedback board.")
+}
+
 #[tauri::command]
 pub fn native_permission_status() -> NativePermissionStatus {
     platform::permission_status()

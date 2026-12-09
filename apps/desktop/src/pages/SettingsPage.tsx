@@ -4,6 +4,7 @@ import {
   Keyboard,
   CalendarDays,
   Mic,
+  MessageSquare,
   Palette,
   RefreshCw,
   Scissors,
@@ -31,6 +32,7 @@ import {
   useAppearancePreference,
 } from "../lib/appearance";
 import { cn } from "../lib/cn";
+import { feedbackBoardURL, isNativeDesktop, openFeedbackBoard } from "../lib/native";
 import {
   readWaveformSensitivity,
   readWaveformVariant,
@@ -106,6 +108,7 @@ function useSettingsSection() {
 }
 
 function SettingsNavigation({ section }: { section: SettingsSection }) {
+  const [browserFailed, setBrowserFailed] = useState(false);
   return (
     <nav
       aria-label="Settings sections"
@@ -140,6 +143,28 @@ function SettingsNavigation({ section }: { section: SettingsSection }) {
           </a>
         );
       })}
+      <div className="shrink-0 lg:border-t lg:border-line lg:pt-1">
+        <a
+          href={feedbackBoardURL}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="vyrra-nav flex items-center gap-2 px-2.5 py-1 text-ink-soft hover:bg-surface hover:text-ink focus-visible:outline-3 focus-visible:outline-focus"
+          onClick={(event) => {
+            if (!isNativeDesktop()) return;
+            event.preventDefault();
+            setBrowserFailed(false);
+            void openFeedbackBoard().catch(() => setBrowserFailed(true));
+          }}
+        >
+          <MessageSquare size={16} className="mx-0.5" aria-hidden="true" />
+          Feedback
+        </a>
+        {browserFailed && (
+          <p role="status" className="max-w-52 px-2.5 py-1 text-xs text-ink-soft">
+            Open vyrra.ai/feedback in your browser or email support@vyrra.ai.
+          </p>
+        )}
+      </div>
     </nav>
   );
 }
