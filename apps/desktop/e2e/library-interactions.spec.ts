@@ -10,6 +10,7 @@ async function openLibrary(page: Page, theme: "light" | "dark") {
       { id: 1, text: "Can we move the catch-up to Thursday afternoon? I’ll send the revised drawings after lunch so we can spend the meeting on the two questions we left open.", pinned: false, archived: false, createdAt: 1764000010000 },
     ];
     Object.assign(window, { isTauri: true, __TAURI_INTERNALS__: { invoke: async (cmd: string, args: { id: number; pinned?: boolean | null; archived?: boolean | null }) => {
+      if (cmd === "first_run_required") return false;
       if (cmd === "dictation_entries") return structuredClone(entries);
       if (cmd === "dictation_mark") {
         const e = entries.find(v => v.id === args.id)!;

@@ -4,6 +4,7 @@ test.beforeEach(async({page})=>{await page.addInitScript(({pic})=>{
   const view={profile:{name:"Vyrra Notes",server:"",source:"com.apple.Safari",image:null as string|null},sources:[["com.apple.Safari","Safari"]],avatar:pic,plans:[]};
   const prefs={language:null,translateToEnglish:false, vocabulary:["Vyrra"],snippets:[],sound:"classic",panelSounds:false};
   const calls:string[]=[];Object.assign(window,{qaCalls:calls,isTauri:true,__TAURI_INTERNALS__:{invoke:async(cmd:string,args:Record<string,unknown>)=>{calls.push(cmd);switch(cmd){
+    case "first_run_required":return false;
     case "meeting_list":return structuredClone(view);
     case "meeting_profile":Object.assign(view.profile,args);return;
     case "meeting_picture":view.profile.image=args.reset?null:"custom";return;

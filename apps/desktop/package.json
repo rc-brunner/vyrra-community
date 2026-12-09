@@ -9,7 +9,7 @@
     "dev:native": "tauri dev",
     "build:native": "tauri build",
     "build:app": "tauri build --bundles app",
-    "build:dmg": "../../scripts/build-macos-dmg.sh",
+    "build:dmg": "tauri build --bundles dmg",
     "tauri": "tauri",
     "check": "tsc --noEmit && eslint .",
     "test": "vitest run",

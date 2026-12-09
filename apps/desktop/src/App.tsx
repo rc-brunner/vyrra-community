@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 
 import { AppShell } from "./components/AppShell";
+import { DesktopSetup } from "./components/DesktopSetup";
 import { routeFromHash, type RouteId } from "./lib/navigation";
 import { CapturePage } from "./pages/CapturePage";
 import { LibraryPage } from "./pages/LibraryPage";
@@ -45,7 +46,7 @@ function CurrentPage({ route }: { route: RouteId }) {
   }
 }
 
-export function App() {
+function Workspace() {
   const route = useHashRoute();
 
   useEffect(() => {
@@ -73,5 +74,13 @@ export function App() {
     <AppShell route={route}>
       <CurrentPage route={route} />
     </AppShell>
+  );
+}
+
+export function App() {
+  return (
+    <DesktopSetup>
+      <Workspace />
+    </DesktopSetup>
   );
 }

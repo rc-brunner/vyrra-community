@@ -121,7 +121,7 @@ fn open_stream(output: bool) -> Result<(cpal::Stream, AudioBuffer, Failure)> {
 }
 
 #[cfg(target_os = "macos")]
-pub(super) fn authorize_microphone() -> Result<()> {
+pub(crate) fn authorize_microphone() -> Result<()> {
     use objc2_av_foundation::{AVAuthorizationStatus as Status, AVCaptureDevice, AVMediaTypeAudio};
     let kind = unsafe { AVMediaTypeAudio }.ok_or("The microphone is unavailable.")?;
     let allowed = match unsafe { AVCaptureDevice::authorizationStatusForMediaType(kind) } {
