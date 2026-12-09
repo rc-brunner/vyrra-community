@@ -96,6 +96,7 @@ pub fn run() {
             meetings::meeting_repair_audio,
             meetings::meeting_audio_access,
             runtime_status,
+            native::open_feedback_board,
             native_permission_status,
             request_native_permission,
             quick_clip,
