@@ -3,6 +3,7 @@ on:
   workflow_run:
     workflows: [Desktop checks]
     types: [completed]
+    branches: [main]
   workflow_dispatch:
     inputs:
       build_run:
@@ -12,7 +13,12 @@ on:
 permissions: {}
 jobs:
   attest:
-    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.head_branch == 'main' &&
+       github.event.workflow_run.head_repository.full_name == github.repository &&
+       (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch'))
     runs-on: ubuntu-24.04
     permissions:
       actions: read
