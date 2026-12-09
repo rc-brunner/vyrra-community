@@ -1,6 +1,7 @@
 name: Request a feature
 description: Tell the Vyrra team what you want to do.
 labels: ["enhancement"]
+assignees: ["rc-brunner"]
 body:
   - type: markdown
     attributes:

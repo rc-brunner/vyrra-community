@@ -1,6 +1,7 @@
 name: Report a bug
 description: Help the Vyrra team reproduce a problem.
 labels: ["bug"]
+assignees: ["rc-brunner"]
 body:
   - type: markdown
     attributes:
