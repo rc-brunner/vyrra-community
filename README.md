@@ -25,7 +25,7 @@ Competitor details checked in December 2026: [Wispr Flow plans](https://docs.wis
 | --- | --- |
 | iPhone | [App Store](https://apps.apple.com/app/id6793320385) |
 | Android 12 and later | [Google Play](https://play.google.com/store/apps/details?id=com.runnerconcepts.vyrra) or [signed APK preview](https://github.com/rc-brunner/vyrra-community/releases/download/android-v0.1.0-alpha01/Vyrra-Android.apk) |
-| Apple silicon Mac, macOS 13 and later | [Notarized desktop 0.2.4 preview](https://github.com/rc-brunner/vyrra-community/releases/download/macos-v0.2.4/Vyrra-macOS-Apple-Silicon.zip) |
+| Apple silicon Mac, macOS 13 and later | [Notarized desktop 0.2.5 preview](https://github.com/rc-brunner/vyrra-community/releases/download/macos-v0.2.5/Vyrra-macOS-Apple-Silicon.zip) |
 | Windows, Intel or AMD 64-bit | [Desktop preview and publisher-signing details](https://vyrra.ai/download/#windows) |
 | Ubuntu 24.04, Intel or AMD 64-bit | [Ubuntu desktop download (.deb)](https://vyrra.ai/download/#ubuntu) |
 
